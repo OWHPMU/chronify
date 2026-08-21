@@ -1,5 +1,6 @@
 import os
 import csv
+import hashlib
 import json
 import re
 import stanza
@@ -44,6 +45,8 @@ TOPIC_CANDIDATES_FILE = (
 TOPICS_FILE = (
     "./data/topics.json"
 )
+
+ANALYSIS_CACHE_FILE = "./data/analysis_cache.json"
 
 REJECTED_WORDS_FILE = "./data/rejected_words.txt"
 
@@ -289,6 +292,94 @@ def create_preview(text):
 # TOPIC CANDIDATES
 # ==========================================
 
+def load_analysis_cache(filepath):
+    if not os.path.exists(filepath):
+        return {}
+
+    try:
+        with open(filepath, "r", encoding="utf-8") as f:
+            cache = json.load(f)
+    except (OSError, json.JSONDecodeError) as ex:
+        raise RuntimeError(
+            f"Analysis cache could not be read: {filepath}. "
+            "Delete the file and run Chronify again."
+        ) from ex
+
+    if not isinstance(cache, dict):
+        raise RuntimeError(
+            f"Analysis cache is invalid: {filepath}. "
+            "Delete the file and run Chronify again."
+        )
+
+    for source_id, record in cache.items():
+        valid_record = (
+            isinstance(source_id, str)
+            and isinstance(record, dict)
+            and set(record) == {"content_hash", "words"}
+            and isinstance(record["content_hash"], str)
+            and isinstance(record["words"], list)
+            and all(isinstance(word, str) for word in record["words"])
+            and record["words"] == sorted(set(record["words"]))
+        )
+
+        if not valid_record:
+            raise RuntimeError(
+                f"Analysis cache is invalid: {filepath}. "
+                "Delete the file and run Chronify again."
+            )
+
+    return cache
+
+
+def write_analysis_cache(filepath, cache):
+    with open(filepath, "w", encoding="utf-8") as f:
+        json.dump(cache, f, ensure_ascii=False, indent=4, sort_keys=True)
+
+
+def get_source_id(msg):
+    message_id = safe_header(msg, "Message-ID")
+
+    if message_id:
+        return message_id
+
+    fallback_fields = [
+        get_email_address(msg.get("From", "")),
+        get_email_address(msg.get("To", "")),
+        safe_header(msg, "Date"),
+        safe_header(msg, "Subject")
+    ]
+    fallback_value = json.dumps(
+        fallback_fields,
+        ensure_ascii=False,
+        separators=(",", ":")
+    )
+
+    return "fallback:" + hashlib.sha256(
+        fallback_value.encode("utf-8")
+    ).hexdigest()
+
+
+def filter_candidate_words(words):
+    result = set()
+
+    for word_text in words:
+        if not word_text or not all(
+            character in WORD_CHARACTERS
+            for character in word_text
+        ):
+            continue
+
+        if len(word_text) < MIN_WORD_LENGTH:
+            continue
+
+        if is_blacklisted(word_text):
+            continue
+
+        result.add(word_text)
+
+    return result
+
+
 def load_rejected_words(filepath):
     new_rejected_words = []
     previously_reviewed_words = []
@@ -370,16 +461,21 @@ def record_rejected_word(rejected_words, word):
     rejected_words.append(word)
 
 
-# Extract potential topic candidates from the email text
-def extract_candidate_words(text, rejected_words=None):
+# Run linguistic analysis and return unique nouns and proper nouns
+def analyze_linguistic_words(text, rejected_words=None):
     doc = NLP(text)
 
-    result = []
+    result = set()
 
     for sentence in doc.sentences:
         for token in sentence.tokens:
             for word in token.words:
                 word_text = word.text
+
+                if word.upos in {"NOUN", "PROPN"}:
+                    if word_text:
+                        result.add(word_text)
+                    continue
 
                 if not word_text or not all(
                     character in WORD_CHARACTERS
@@ -393,10 +489,6 @@ def extract_candidate_words(text, rejected_words=None):
                 if is_blacklisted(word_text):
                     continue
 
-                if word.upos in {"NOUN", "PROPN"}:
-                    result.append(word_text)
-                    continue
-
                 if (
                     word_text[0].isupper()
                     and rejected_words is not None
@@ -407,6 +499,13 @@ def extract_candidate_words(text, rejected_words=None):
                     )
 
     return result
+
+
+# Extract potential topic candidates from the email text
+def extract_candidate_words(text, rejected_words=None):
+    return filter_candidate_words(
+        analyze_linguistic_words(text, rejected_words)
+    )
 
 
 # ==========================================
@@ -458,13 +557,25 @@ def collect_emails():
 
     candidate_words = set()
     rejected_words = []
+    analysis_cache = load_analysis_cache(
+        ANALYSIS_CACHE_FILE
+    )
+    original_analysis_cache = dict(analysis_cache)
+    current_source_ids = set()
 
     for eml_file in Path(ROOT_DIR).rglob("*.eml"):
         try:
             with open(eml_file, "rb") as f:
+                raw_eml = f.read()
+                f.seek(0)
+
                 msg = BytesParser(
                     policy=policy.default
                 ).parse(f)
+
+            source_id = get_source_id(msg)
+            content_hash = hashlib.sha256(raw_eml).hexdigest()
+            current_source_ids.add(source_id)
 
             dt = parse_date(msg)
 
@@ -479,11 +590,27 @@ def collect_emails():
             )
 
             # Collect Words
-            candidate_words.update(
-                extract_candidate_words(
-                    mailtext,
-                    rejected_words
+            cached_analysis = analysis_cache.get(source_id)
+
+            if (
+                cached_analysis is not None
+                and cached_analysis["content_hash"] == content_hash
+            ):
+                linguistic_words = cached_analysis["words"]
+            else:
+                linguistic_words = sorted(
+                    analyze_linguistic_words(
+                        mailtext,
+                        rejected_words
+                    )
                 )
+                analysis_cache[source_id] = {
+                    "content_hash": content_hash,
+                    "words": linguistic_words
+                }
+
+            candidate_words.update(
+                filter_candidate_words(linguistic_words)
             )
 
             # Collect pdf attachments
@@ -582,6 +709,18 @@ def collect_emails():
             print("=" * 80)
             print()
 
+    analysis_cache = {
+        source_id: analysis_cache[source_id]
+        for source_id in sorted(current_source_ids)
+        if source_id in analysis_cache
+    }
+
+    if analysis_cache != original_analysis_cache:
+        write_analysis_cache(
+            ANALYSIS_CACHE_FILE,
+            analysis_cache
+        )
+
     update_rejected_words(rejected_words)
 
     eml_rows.sort(
@@ -603,20 +742,9 @@ def update_topics(candidate_words):
     # topic_candidates.json
     # ==========================================
 
-    existing_candidates = set()
-
-
-    if os.path.exists(TOPIC_CANDIDATES_FILE):
-        with open(
-            TOPIC_CANDIDATES_FILE,
-            "r",
-            encoding="utf-8"
-        ) as f:
-            existing_candidates.update(json.load(f))
-
     merged_candidates = sorted(
         word
-        for word in existing_candidates.union(candidate_words)
+        for word in candidate_words
         if not is_blacklisted(word)
     )
 
