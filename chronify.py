@@ -57,13 +57,22 @@ WORD_CHARACTERS = set(
     "abcdefghijklmnopqrstuvwxyzäöüß"
 )
 
-NLP = stanza.Pipeline(
-    "de",
-    processors="tokenize,pos",
-    download_method=None,
-    use_gpu=False,
-    verbose=False
-)
+NLP = None
+
+
+def get_nlp():
+    global NLP
+
+    if NLP is None:
+        NLP = stanza.Pipeline(
+            "de",
+            processors="tokenize,pos",
+            download_method=None,
+            use_gpu=False,
+            verbose=False
+        )
+
+    return NLP
 
 
 # ==========================================
@@ -463,7 +472,7 @@ def record_rejected_word(rejected_words, word):
 
 # Run linguistic analysis and return unique nouns and proper nouns
 def analyze_linguistic_words(text, rejected_words=None):
-    doc = NLP(text)
+    doc = get_nlp()(text)
 
     result = set()
 
