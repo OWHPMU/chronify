@@ -5,7 +5,6 @@ import re
 import stanza
 
 from pathlib import Path
-from collections import Counter
 from datetime import date
 
 from email import policy
@@ -23,7 +22,7 @@ from email.utils import parsedate_to_datetime, parseaddr
 # KONFIGURATION
 # ==========================================
 
-SCRIPT_VERSION = "v7.0"
+SCRIPT_VERSION = "v7.1"
 
 ROOT_DIR = "./01_E-Mails_EML"
 PDF_ROOT_DIR = "./02_Anhaenge_PDF"
@@ -457,7 +456,7 @@ def collect_emails():
     eml_rows = []
     pdf_rows = []
 
-    candidate_word_counts = Counter()
+    candidate_words = set()
     rejected_words = []
 
     for eml_file in Path(ROOT_DIR).rglob("*.eml"):
@@ -480,7 +479,7 @@ def collect_emails():
             )
 
             # Collect Words
-            candidate_word_counts.update(
+            candidate_words.update(
                 extract_candidate_words(
                     mailtext,
                     rejected_words
@@ -596,15 +595,15 @@ def collect_emails():
         reverse=True
     )
 
-    return eml_rows, pdf_rows, candidate_word_counts
+    return eml_rows, pdf_rows, candidate_words
 
 
-def update_topics(candidate_word_counts):
+def update_topics(candidate_words):
     # ==========================================
     # topic_candidates.json
     # ==========================================
 
-    existing_candidates = {}
+    existing_candidates = set()
 
 
     if os.path.exists(TOPIC_CANDIDATES_FILE):
@@ -613,24 +612,13 @@ def update_topics(candidate_word_counts):
             "r",
             encoding="utf-8"
         ) as f:
-            existing_candidates = json.load(f)
+            existing_candidates.update(json.load(f))
 
-
-    topic_candidates = {}
-
-    for word, count in candidate_word_counts.most_common():
-        topic_candidates[word] = count
-
-
-    merged_candidates = dict(existing_candidates)
-    merged_candidates.update(topic_candidates)
-
-
-    merged_candidates = {
-        word: count
-        for word, count in merged_candidates.items()
+    merged_candidates = sorted(
+        word
+        for word in existing_candidates.union(candidate_words)
         if not is_blacklisted(word)
-    }
+    )
 
     # Update topic_candidates.json
     with open(
@@ -638,9 +626,7 @@ def update_topics(candidate_word_counts):
         "w",
         encoding="utf-8"
     ) as f:
-        sorted_candidates = dict(sorted(merged_candidates.items())) # Sort topic candidated alphabetically right before saving
-
-        json.dump(sorted_candidates, f, indent=4, ensure_ascii=False)
+        json.dump(merged_candidates, f, indent=4, ensure_ascii=False)
 
     # ==========================================
     # topics.json
@@ -652,7 +638,7 @@ def update_topics(candidate_word_counts):
         with open(TOPICS_FILE, "r", encoding="utf-8") as f:
             topics = json.load(f)
 
-    for word in merged_candidates.keys():
+    for word in merged_candidates:
         if word not in topics:
             topics[word] = [word]
 
@@ -782,14 +768,14 @@ def main():
     # EML EINLESEN
     # ==========================================
 
-    eml_rows, pdf_rows, candidate_word_counts = collect_emails()
+    eml_rows, pdf_rows, candidate_words = collect_emails()
 
 
     # ==========================================
     # SORT EML-CSV
     # ==========================================
 
-    topics_dict = update_topics(candidate_word_counts)
+    topics_dict = update_topics(candidate_words)
 
     detect_timeline_topics(eml_rows, topics_dict)
 
