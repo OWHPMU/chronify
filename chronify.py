@@ -557,6 +557,53 @@ def detect_topics(text, topics_dict):
     return "; ".join(sorted(found))
 
 
+def print_duplicate_source_warnings(source_files):
+    for source_id, files in source_files.items():
+        if len(files) < 2:
+            continue
+
+        content_hashes = {
+            file_info["content_hash"]
+            for file_info in files
+        }
+        subjects = list(dict.fromkeys(
+            file_info["subject"]
+            for file_info in files
+        ))
+
+        print()
+        print("=" * 80)
+
+        if len(content_hashes) == 1:
+            print("WARNUNG: DOPPELTE E-MAIL GEFUNDEN")
+        else:
+            print("WARNUNG: MÖGLICHE QUELL-ID-KOLLISION MIT ABWEICHENDEM INHALT")
+
+        print(f"Quell-ID: {source_id}")
+
+        if len(subjects) == 1:
+            print(f"Betreff: {subjects[0]}")
+        else:
+            print("Abweichende Betreffzeilen:")
+            for subject in subjects:
+                print(f"  {subject}")
+
+        print()
+        print("Dateien:")
+
+        for file_info in files:
+            print(f"  Dateiname: {file_info['filename']}")
+            print(f"  Pfad: {os.path.dirname(file_info['path'])}/")
+            print()
+
+        if len(content_hashes) == 1:
+            print("Inhalt: identisch")
+        else:
+            print("Inhalt: KONFLIKT - unterschiedliche Rohinhalte bei gleicher Quell-ID")
+
+        print("=" * 80)
+
+
 
 
 
@@ -571,6 +618,7 @@ def collect_emails():
     )
     original_analysis_cache = dict(analysis_cache)
     current_source_ids = set()
+    source_files = {}
 
     for eml_file in Path(ROOT_DIR).rglob("*.eml"):
         try:
@@ -592,6 +640,12 @@ def collect_emails():
                 msg,
                 "Subject"
             )
+            source_files.setdefault(source_id, []).append({
+                "subject": mail_subject,
+                "filename": eml_file.name,
+                "path": os.path.relpath(eml_file),
+                "content_hash": content_hash
+            })
 
             mailtext_raw = extract_text(msg)
             mailtext = clean_mail_text(
@@ -717,6 +771,8 @@ def collect_emails():
             print(ex)
             print("=" * 80)
             print()
+
+    print_duplicate_source_warnings(source_files)
 
     analysis_cache = {
         source_id: analysis_cache[source_id]
