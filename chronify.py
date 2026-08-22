@@ -39,7 +39,7 @@ PDF_OUTPUT_CSV = (
 )
 
 TOPIC_CANDIDATES_FILE = (
-    "./data/topic_candidates.json"
+    "./data/topic_candidates.txt"
 )
 
 TOPICS_FILE = (
@@ -112,6 +112,17 @@ def is_blacklisted(word):
         if regex.match(word):
             return True
     return False
+
+
+def set_active_blacklist(words):
+    global BLACKLIST
+    global BLACKLIST_REGEX
+
+    BLACKLIST = set(words)
+    BLACKLIST_REGEX = [
+        re.compile(wildcard_to_regex(pattern), re.IGNORECASE)
+        for pattern in BLACKLIST
+    ]
 
 
 # ==========================================
@@ -802,9 +813,44 @@ def collect_emails():
     return eml_rows, pdf_rows, candidate_words
 
 
+def write_word_list(filepath, words):
+    with open(filepath, "w", encoding="utf-8") as f:
+        if words:
+            f.write("\n".join(words) + "\n")
+
+
+def initialize_blacklist(candidate_words):
+    if os.path.exists(BLACKLIST_FILE):
+        return False
+
+    write_word_list(
+        BLACKLIST_FILE,
+        candidate_words
+    )
+    set_active_blacklist(candidate_words)
+
+    print()
+    print("=" * 80)
+    print("TOPIC-PRÜFUNG ERFORDERLICH")
+    print()
+    print("Die initiale Blacklist wurde mit allen erkannten Topic-Kandidaten erstellt.")
+    print()
+    print(f"Bitte prüfen: {BLACKLIST_FILE}")
+    print()
+    print("Löschen Sie jede Zeile, die ein gewünschtes Topic enthält.")
+    print("Die verbleibenden Zeilen bleiben ausgeschlossen.")
+    print("Starten Sie Chronify anschließend erneut.")
+    print()
+    print("Bis zum Abschluss dieser Prüfung werden keine automatisch erkannten Topics angezeigt.")
+    print(f"Erkannte Topic-Kandidaten: {len(candidate_words)}")
+    print("=" * 80)
+
+    return True
+
+
 def update_topics(candidate_words):
     # ==========================================
-    # topic_candidates.json
+    # topic_candidates.txt
     # ==========================================
 
     merged_candidates = sorted(
@@ -813,13 +859,15 @@ def update_topics(candidate_words):
         if not is_blacklisted(word)
     )
 
-    # Update topic_candidates.json
-    with open(
+    # Update topic_candidates.txt
+    write_word_list(
         TOPIC_CANDIDATES_FILE,
-        "w",
-        encoding="utf-8"
-    ) as f:
-        json.dump(merged_candidates, f, indent=4, ensure_ascii=False)
+        merged_candidates
+    )
+
+    blacklist_initialized = initialize_blacklist(
+        merged_candidates
+    )
 
     # ==========================================
     # topics.json
@@ -831,9 +879,10 @@ def update_topics(candidate_words):
         with open(TOPICS_FILE, "r", encoding="utf-8") as f:
             topics = json.load(f)
 
-    for word in merged_candidates:
-        if word not in topics:
-            topics[word] = [word]
+    if not blacklist_initialized:
+        for word in merged_candidates:
+            if word not in topics:
+                topics[word] = [word]
 
     with open(TOPICS_FILE, "w", encoding="utf-8") as f:
         sorted_topics = dict(sorted(topics.items())) # Sort topics alphabetically right before saving

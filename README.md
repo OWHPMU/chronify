@@ -3,7 +3,7 @@ chronify/
 ├── data
 │   ├── blacklist.txt
 │   ├── topics.json
-│   └── topic_candidates.json
+│   └── topic_candidates.txt
 │
 ├── output
 │   ├── chronify_timeline.csv
