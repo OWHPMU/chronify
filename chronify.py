@@ -829,23 +829,28 @@ def initialize_blacklist(candidate_words):
     )
     set_active_blacklist(candidate_words)
 
+    return True
+
+
+def print_initial_topic_review(candidate_count, usable_topic_count):
     print()
     print("=" * 80)
     print("TOPIC-PRÜFUNG ERFORDERLICH")
     print()
-    print("Die initiale Blacklist wurde mit allen erkannten Topic-Kandidaten erstellt.")
+    print(f"Erkannte Topic-Kandidaten: {candidate_count}")
+    print(f"Nutzbare Topics: {usable_topic_count}")
     print()
-    print(f"Bitte prüfen: {BLACKLIST_FILE}")
+    print("Sie haben gerade den initialen Lauf durchgeführt.")
+    print("Aktuell stehen Ihnen noch keine Topics zur thematischen Einordnung Ihrer E-Mails zur Verfügung.")
     print()
-    print("Löschen Sie jede Zeile, die ein gewünschtes Topic enthält.")
-    print("Die verbleibenden Zeilen bleiben ausgeschlossen.")
-    print("Starten Sie Chronify anschließend erneut.")
+    print("Die erstmalige Prüfung kann – abhängig von der Anzahl Ihrer bereits vorhandenen E-Mails – etwas Zeit in Anspruch nehmen. Bereits geprüfte Topic-Kandidaten müssen nicht erneut geprüft werden. Bei späteren Läufen beschränkt sich die Prüfung auf neu hinzugekommene Kandidaten, der Aufwand hängt somit davon ab, wie viele neue E-Mails seit der letzten Prüfung hinzugekommen sind. Wenn Sie Chronify regelmäßig ausführen, bleibt der Prüfaufwand entsprechend gering.")
     print()
-    print("Bis zum Abschluss dieser Prüfung werden keine automatisch erkannten Topics angezeigt.")
-    print(f"Erkannte Topic-Kandidaten: {len(candidate_words)}")
+    print("Damit Ihnen nutzbare Topics angezeigt werden, gehen Sie bitte wie folgt vor:")
+    print()
+    print(f"1. Öffnen Sie {BLACKLIST_FILE}")
+    print("2. Löschen Sie jede Zeile, die ein von Ihnen gewünschtes Topic enthält.")
+    print("3. Starten Sie Chronify anschließend erneut.")
     print("=" * 80)
-
-    return True
 
 
 def update_topics(candidate_words):
@@ -889,6 +894,12 @@ def update_topics(candidate_words):
         json.dump(sorted_topics, f, indent=4, ensure_ascii=False )
 
     topics_dict = load_topics()
+
+    if blacklist_initialized:
+        print_initial_topic_review(
+            len(merged_candidates),
+            len(topics_dict)
+        )
 
     return topics_dict
 
