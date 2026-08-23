@@ -6,8 +6,6 @@ import re
 import stanza
 
 from pathlib import Path
-from datetime import date
-
 from email import policy
 from email.parser import BytesParser
 from email.utils import parsedate_to_datetime, parseaddr
@@ -48,7 +46,11 @@ TOPICS_FILE = (
 
 ANALYSIS_CACHE_FILE = "./data/analysis_cache.json"
 
-REJECTED_WORDS_FILE = "./data/rejected_words.txt"
+TO_REVIEW_HEADER = "# ----- TO REVIEW -----"
+REVIEWED_HEADER = "# ----- REVIEWED -----"
+PROVISIONAL_PREFIXES = {"?+", "?-"}
+SETTLED_PREFIXES = {"+", "-", "*+", "*-"}
+VALID_CANDIDATE_PREFIXES = PROVISIONAL_PREFIXES | SETTLED_PREFIXES
 
 TEXT_PREVIEW_LENGTH = 250
 MIN_WORD_LENGTH = 5
@@ -73,56 +75,6 @@ def get_nlp():
         )
 
     return NLP
-
-
-# ==========================================
-# BLACKLIST - exclude from topic detection
-# ==========================================
-
-BLACKLIST_FILE = "./data/blacklist.txt"
-
-
-# Loads blacklist from file
-def load_blacklist(filepath):
-    if not os.path.exists(filepath):
-        return set() # Create empty blacklist; TODO Create default blacklist if the file is missing
-
-    with open(filepath, "r", encoding="utf-8") as f:
-        return {line.strip() for line in f if line.strip()} # Remove whitespace (\n) and ignore empty lines
-
-
-# Load the blacklist from the file when the app starts
-BLACKLIST = load_blacklist(BLACKLIST_FILE)
-
-# # Convert a wildcard pattern into a regular expression
-def wildcard_to_regex(pattern):
-    escaped = re.escape(pattern)
-    escaped = escaped.replace(r"\*", ".*")
-    return f"^{escaped}$"
-
-
-# Create a regex compatible with the imported set
-BLACKLIST_REGEX = [
-    re.compile(wildcard_to_regex(pattern), re.IGNORECASE) for pattern in BLACKLIST
-]
-
-# Return whether a word is blacklisted
-def is_blacklisted(word):
-    for regex in BLACKLIST_REGEX:
-        if regex.match(word):
-            return True
-    return False
-
-
-def set_active_blacklist(words):
-    global BLACKLIST
-    global BLACKLIST_REGEX
-
-    BLACKLIST = set(words)
-    BLACKLIST_REGEX = [
-        re.compile(wildcard_to_regex(pattern), re.IGNORECASE)
-        for pattern in BLACKLIST
-    ]
 
 
 # ==========================================
@@ -379,7 +331,7 @@ def get_source_id(msg):
     ).hexdigest()
 
 
-def filter_candidate_words(words):
+def filter_review_words(words):
     result = set()
 
     for word_text in words:
@@ -392,89 +344,13 @@ def filter_candidate_words(words):
         if len(word_text) < MIN_WORD_LENGTH:
             continue
 
-        if is_blacklisted(word_text):
-            continue
-
         result.add(word_text)
 
     return result
 
 
-def load_rejected_words(filepath):
-    new_rejected_words = []
-    previously_reviewed_words = []
-
-    if not os.path.exists(filepath):
-        return new_rejected_words, previously_reviewed_words
-
-    current_section = previously_reviewed_words
-
-    with open(filepath, "r", encoding="utf-8") as f:
-        for line in f:
-            word = line.strip()
-
-            if word.startswith("# ----- New rejected words ("):
-                current_section = new_rejected_words
-                continue
-
-            if word == "# ----- Previously reviewed -----":
-                current_section = previously_reviewed_words
-                continue
-
-            if word and not word.startswith("#"):
-                current_section.append(word)
-
-    return new_rejected_words, previously_reviewed_words
-
-
-def write_rejected_words(filepath, new_rejected_words, previously_reviewed_words):
-    lines = [
-        f"# ----- New rejected words ({date.today().isoformat()}) -----",
-        "",
-        *new_rejected_words,
-        "",
-        "# ----- Previously reviewed -----",
-        "",
-        *previously_reviewed_words
-    ]
-
-    with open(filepath, "w", encoding="utf-8") as f:
-        f.write("\n".join(lines) + "\n")
-
-
-def update_rejected_words(rejected_words):
-    new_rejected_words, previously_reviewed_words = load_rejected_words(
-        REJECTED_WORDS_FILE
-    )
-
-    known_words = set(new_rejected_words)
-    known_words.update(previously_reviewed_words)
-
-    unique_rejected_words = []
-
-    for word in rejected_words:
-        if word not in known_words:
-            unique_rejected_words.append(word)
-            known_words.add(word)
-
-    rejected_words = unique_rejected_words
-
-    if os.path.exists(REJECTED_WORDS_FILE) and not rejected_words:
-        return
-
-    reviewed_words = []
-    reviewed_words_seen = set()
-
-    for word in new_rejected_words + previously_reviewed_words:
-        if word not in reviewed_words_seen:
-            reviewed_words.append(word)
-            reviewed_words_seen.add(word)
-
-    write_rejected_words(
-        REJECTED_WORDS_FILE,
-        rejected_words,
-        reviewed_words
-    )
+def filter_candidate_words(words):
+    return filter_review_words(words)
 
 
 def record_rejected_word(rejected_words, word):
@@ -506,9 +382,6 @@ def analyze_linguistic_words(text, rejected_words=None):
                 if len(word_text) < MIN_WORD_LENGTH:
                     continue
 
-                if is_blacklisted(word_text):
-                    continue
-
                 if (
                     word_text[0].isupper()
                     and rejected_words is not None
@@ -528,30 +401,129 @@ def extract_candidate_words(text, rejected_words=None):
     )
 
 
+def load_topic_candidate_ledger(filepath):
+    if not os.path.exists(filepath):
+        return {}
+
+    with open(filepath, "r", encoding="utf-8") as f:
+        lines = [line.strip() for line in f if line.strip()]
+
+    section_headers = {TO_REVIEW_HEADER, REVIEWED_HEADER}
+
+    if not lines:
+        return {}
+
+    if not any(line in section_headers for line in lines):
+        raise ValueError(
+            f"Invalid topic candidate ledger: {filepath}"
+        )
+
+    entries = {}
+    current_section = None
+    seen_sections = set()
+
+    for line in lines:
+        if line == TO_REVIEW_HEADER:
+            current_section = "TO REVIEW"
+            seen_sections.add(current_section)
+            continue
+
+        if line == REVIEWED_HEADER:
+            current_section = "REVIEWED"
+            seen_sections.add(current_section)
+            continue
+
+        if current_section is None or line.startswith("#"):
+            raise ValueError(
+                f"Invalid topic candidate ledger: {filepath}"
+            )
+
+        prefix, separator, word = line.partition(" ")
+        word = word.strip()
+
+        if not separator or prefix not in VALID_CANDIDATE_PREFIXES or not word:
+            raise ValueError(
+                f"Invalid topic candidate entry: {line}"
+            )
+
+        if word in entries:
+            raise ValueError(
+                f"Duplicate topic candidate word: {word}"
+            )
+
+        entries[word] = (prefix, current_section)
+
+    if seen_sections != {"TO REVIEW", "REVIEWED"}:
+        raise ValueError(
+            f"Invalid topic candidate ledger: {filepath}"
+        )
+
+    return entries
+
+
+def write_topic_candidate_ledger(filepath, entries):
+    to_review = sorted(
+        (
+            word
+            for word, (_, section) in entries.items()
+            if section == "TO REVIEW"
+        ),
+        key=lambda word: (word.casefold(), word)
+    )
+    reviewed = sorted(
+        (
+            word
+            for word, (_, section) in entries.items()
+            if section == "REVIEWED"
+        ),
+        key=lambda word: (word.casefold(), word)
+    )
+    lines = [
+        TO_REVIEW_HEADER,
+        "",
+        *(f"{entries[word][0]} {word}" for word in to_review),
+        "",
+        REVIEWED_HEADER,
+        "",
+        *(f"{entries[word][0]} {word}" for word in reviewed)
+    ]
+
+    with open(filepath, "w", encoding="utf-8") as f:
+        f.write("\n".join(lines) + "\n")
+
+
+def update_topic_candidate_ledger(accepted_words, rejected_words):
+    entries = load_topic_candidate_ledger(
+        TOPIC_CANDIDATES_FILE
+    )
+
+    for word, (prefix, section) in list(entries.items()):
+        if section == "TO REVIEW" and prefix in SETTLED_PREFIXES:
+            entries[word] = (prefix, "REVIEWED")
+        elif section == "REVIEWED" and prefix in PROVISIONAL_PREFIXES:
+            entries[word] = (prefix, "TO REVIEW")
+
+    accepted_words = set(accepted_words)
+
+    for word in sorted(accepted_words):
+        if word not in entries:
+            entries[word] = ("?+", "TO REVIEW")
+
+    for word in sorted(set(rejected_words) - accepted_words):
+        if word not in entries:
+            entries[word] = ("?-", "TO REVIEW")
+
+    write_topic_candidate_ledger(
+        TOPIC_CANDIDATES_FILE,
+        entries
+    )
+
+    return entries
+
+
 # ==========================================
 # TOPIC MATCHING
 # ==========================================
-
-# Reads current the topics, removes all newly blacklisted ones and returns cleaned topics
-def load_topics():
-    if not os.path.exists(TOPICS_FILE):
-        return {}
-
-    with open(TOPICS_FILE, "r", encoding="utf-8") as f:
-        data = json.load(f)
-
-    # Filter the loaded topics directly using the blacklist
-    cleaned_topics = {
-        word: count for word, count in data.items() if not is_blacklisted(word)
-    }
-
-    # If any words have been deleted, save the cleaned-up version right away
-    if len(cleaned_topics) != len(data):
-        with open(TOPICS_FILE, "w", encoding="utf-8") as f:
-            json.dump(cleaned_topics, f, ensure_ascii=False, indent=4)
-
-    return cleaned_topics
-
 
 # Detect configured topics in the email text
 def detect_topics(text, topics_dict):
@@ -622,7 +594,7 @@ def collect_emails():
     eml_rows = []
     pdf_rows = []
 
-    candidate_words = set()
+    accepted_words = set()
     rejected_words = []
     analysis_cache = load_analysis_cache(
         ANALYSIS_CACHE_FILE
@@ -683,8 +655,8 @@ def collect_emails():
                     "words": linguistic_words
                 }
 
-            candidate_words.update(
-                filter_candidate_words(linguistic_words)
+            accepted_words.update(
+                filter_review_words(linguistic_words)
             )
 
             # Collect pdf attachments
@@ -797,8 +769,6 @@ def collect_emails():
             analysis_cache
         )
 
-    update_rejected_words(rejected_words)
-
     eml_rows.sort(
         key=lambda r: r["_sort_dt"],
         reverse=True
@@ -810,98 +780,49 @@ def collect_emails():
         reverse=True
     )
 
-    return eml_rows, pdf_rows, candidate_words
+    return eml_rows, pdf_rows, accepted_words, set(rejected_words)
 
 
-def write_word_list(filepath, words):
-    with open(filepath, "w", encoding="utf-8") as f:
-        if words:
-            f.write("\n".join(words) + "\n")
-
-
-def initialize_blacklist(candidate_words):
-    if os.path.exists(BLACKLIST_FILE):
-        return False
-
-    write_word_list(
-        BLACKLIST_FILE,
-        candidate_words
-    )
-    set_active_blacklist(candidate_words)
-
-    return True
-
-
-def print_initial_topic_review(candidate_count, usable_topic_count):
-    print()
-    print("=" * 80)
-    print("TOPIC-PRÜFUNG ERFORDERLICH")
-    print()
-    print(f"Erkannte Topic-Kandidaten: {candidate_count}")
-    print(f"Nutzbare Topics: {usable_topic_count}")
-    print()
-    print("Sie haben gerade den initialen Lauf durchgeführt.")
-    print("Aktuell stehen Ihnen noch keine Topics zur thematischen Einordnung Ihrer E-Mails zur Verfügung.")
-    print()
-    print("Die erstmalige Prüfung kann – abhängig von der Anzahl Ihrer bereits vorhandenen E-Mails – etwas Zeit in Anspruch nehmen. Bereits geprüfte Topic-Kandidaten müssen nicht erneut geprüft werden. Bei späteren Läufen beschränkt sich die Prüfung auf neu hinzugekommene Kandidaten, der Aufwand hängt somit davon ab, wie viele neue E-Mails seit der letzten Prüfung hinzugekommen sind. Wenn Sie Chronify regelmäßig ausführen, bleibt der Prüfaufwand entsprechend gering.")
-    print()
-    print("Damit Ihnen nutzbare Topics angezeigt werden, gehen Sie bitte wie folgt vor:")
-    print()
-    print(f"1. Öffnen Sie {BLACKLIST_FILE}")
-    print("2. Löschen Sie jede Zeile, die ein von Ihnen gewünschtes Topic enthält.")
-    print("3. Starten Sie Chronify anschließend erneut.")
-    print("=" * 80)
-
-
-def update_topics(candidate_words):
-    # ==========================================
-    # topic_candidates.txt
-    # ==========================================
-
-    merged_candidates = sorted(
-        word
-        for word in candidate_words
-        if not is_blacklisted(word)
-    )
-
-    # Update topic_candidates.txt
-    write_word_list(
-        TOPIC_CANDIDATES_FILE,
-        merged_candidates
-    )
-
-    blacklist_initialized = initialize_blacklist(
-        merged_candidates
-    )
-
+def update_topics(candidate_entries):
     # ==========================================
     # topics.json
     # ==========================================
 
-    topics = {}
-
-    if os.path.exists(TOPICS_FILE):
-        with open(TOPICS_FILE, "r", encoding="utf-8") as f:
-            topics = json.load(f)
-
-    if not blacklist_initialized:
-        for word in merged_candidates:
-            if word not in topics:
-                topics[word] = [word]
+    topics = {
+        word: [word]
+        for word, (prefix, section) in candidate_entries.items()
+        if section == "REVIEWED" and prefix in {"+", "*+"}
+    }
+    sorted_topics = dict(sorted(topics.items()))
 
     with open(TOPICS_FILE, "w", encoding="utf-8") as f:
-        sorted_topics = dict(sorted(topics.items())) # Sort topics alphabetically right before saving
-        json.dump(sorted_topics, f, indent=4, ensure_ascii=False )
+        json.dump(sorted_topics, f, indent=4, ensure_ascii=False)
 
-    topics_dict = load_topics()
+    return sorted_topics
 
-    if blacklist_initialized:
-        print_initial_topic_review(
-            len(merged_candidates),
-            len(topics_dict)
-        )
 
-    return topics_dict
+def print_initial_candidate_review(candidate_entries, topics_dict):
+    review_count = sum(
+        section == "TO REVIEW"
+        for _, section in candidate_entries.values()
+    )
+
+    print()
+    print("=" * 80)
+    print("TOPIC-PRÜFUNG ERFORDERLICH")
+    print()
+    print(f"Zu prüfende Topic-Kandidaten: {review_count}")
+    print(f"Nutzbare Topics: {len(topics_dict)}")
+    print()
+    print(f"Bitte prüfen: {TOPIC_CANDIDATES_FILE}")
+    print("?+ kennzeichnet vorläufig positiv bewertete Kandidaten.")
+    print("?- kennzeichnet vorläufig abgelehnte Kandidaten.")
+    print("Das ? bedeutet, dass noch keine endgültige Entscheidung getroffen wurde.")
+    print()
+    print("Ändern Sie die Präfixe der Wörter, die Sie entscheiden möchten.")
+    print("Abgeschlossene Entscheidungen werden beim nächsten Lauf übernommen.")
+    print("Bis positive Entscheidungen unter REVIEWED stehen, werden keine nutzbaren Topics angezeigt.")
+    print("=" * 80)
 
 
 def detect_timeline_topics(eml_rows, topics_dict):
@@ -1021,14 +942,28 @@ def main():
     # EML EINLESEN
     # ==========================================
 
-    eml_rows, pdf_rows, candidate_words = collect_emails()
+    eml_rows, pdf_rows, accepted_words, rejected_words = collect_emails()
+
+    ledger_existed = os.path.exists(
+        TOPIC_CANDIDATES_FILE
+    )
+    candidate_entries = update_topic_candidate_ledger(
+        accepted_words,
+        rejected_words
+    )
 
 
     # ==========================================
     # SORT EML-CSV
     # ==========================================
 
-    topics_dict = update_topics(candidate_words)
+    topics_dict = update_topics(candidate_entries)
+
+    if not ledger_existed:
+        print_initial_candidate_review(
+            candidate_entries,
+            topics_dict
+        )
 
     detect_timeline_topics(eml_rows, topics_dict)
 
