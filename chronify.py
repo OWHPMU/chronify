@@ -21,7 +21,7 @@ from email.utils import parsedate_to_datetime, parseaddr
 # KONFIGURATION
 # ==========================================
 
-SCRIPT_VERSION = "v7.1"
+SCRIPT_VERSION = "v7.2"
 
 ROOT_DIR = "./01_E-Mails_EML"
 PDF_ROOT_DIR = "./02_Anhaenge_PDF"
