@@ -287,11 +287,28 @@ def load_analysis_cache(filepath):
         valid_record = (
             isinstance(source_id, str)
             and isinstance(record, dict)
-            and set(record) == {"content_hash", "words"}
+            and set(record) == {
+                "content_hash",
+                "accepted_words",
+                "rejected_words"
+            }
             and isinstance(record["content_hash"], str)
-            and isinstance(record["words"], list)
-            and all(isinstance(word, str) for word in record["words"])
-            and record["words"] == sorted(set(record["words"]))
+            and isinstance(record["accepted_words"], list)
+            and all(
+                isinstance(word, str)
+                for word in record["accepted_words"]
+            )
+            and record["accepted_words"] == sorted(
+                set(record["accepted_words"])
+            )
+            and isinstance(record["rejected_words"], list)
+            and all(
+                isinstance(word, str)
+                for word in record["rejected_words"]
+            )
+            and record["rejected_words"] == sorted(
+                set(record["rejected_words"])
+            )
         )
 
         if not valid_record:
@@ -353,15 +370,12 @@ def filter_candidate_words(words):
     return filter_review_words(words)
 
 
-def record_rejected_word(rejected_words, word):
-    rejected_words.append(word)
-
-
-# Run linguistic analysis and return unique nouns and proper nouns
-def analyze_linguistic_words(text, rejected_words=None):
+# Run linguistic analysis and return accepted and rejected review words
+def analyze_linguistic_words(text):
     doc = get_nlp()(text)
 
-    result = set()
+    accepted_words = set()
+    rejected_words = set()
 
     for sentence in doc.sentences:
         for token in sentence.tokens:
@@ -370,7 +384,7 @@ def analyze_linguistic_words(text, rejected_words=None):
 
                 if word.upos in {"NOUN", "PROPN"}:
                     if word_text:
-                        result.add(word_text)
+                        accepted_words.add(word_text)
                     continue
 
                 if not word_text or not all(
@@ -382,22 +396,23 @@ def analyze_linguistic_words(text, rejected_words=None):
                 if len(word_text) < MIN_WORD_LENGTH:
                     continue
 
-                if (
-                    word_text[0].isupper()
-                    and rejected_words is not None
-                ):
-                    record_rejected_word(
-                        rejected_words,
-                        word_text
-                    )
+                if word_text[0].isupper():
+                    rejected_words.add(word_text)
 
-    return result
+    return accepted_words, rejected_words
 
 
 # Extract potential topic candidates from the email text
 def extract_candidate_words(text, rejected_words=None):
+    accepted_words, linguistic_rejected_words = (
+        analyze_linguistic_words(text)
+    )
+
+    if rejected_words is not None:
+        rejected_words.extend(linguistic_rejected_words)
+
     return filter_candidate_words(
-        analyze_linguistic_words(text, rejected_words)
+        accepted_words
     )
 
 
@@ -642,21 +657,34 @@ def collect_emails():
                 cached_analysis is not None
                 and cached_analysis["content_hash"] == content_hash
             ):
-                linguistic_words = cached_analysis["words"]
+                linguistic_accepted_words = (
+                    cached_analysis["accepted_words"]
+                )
+                linguistic_rejected_words = (
+                    cached_analysis["rejected_words"]
+                )
             else:
-                linguistic_words = sorted(
-                    analyze_linguistic_words(
-                        mailtext,
-                        rejected_words
-                    )
+                (
+                    analyzed_accepted_words,
+                    analyzed_rejected_words
+                ) = analyze_linguistic_words(mailtext)
+                linguistic_accepted_words = sorted(
+                    analyzed_accepted_words
+                )
+                linguistic_rejected_words = sorted(
+                    analyzed_rejected_words
                 )
                 analysis_cache[source_id] = {
                     "content_hash": content_hash,
-                    "words": linguistic_words
+                    "accepted_words": linguistic_accepted_words,
+                    "rejected_words": linguistic_rejected_words
                 }
 
             accepted_words.update(
-                filter_review_words(linguistic_words)
+                filter_review_words(linguistic_accepted_words)
+            )
+            rejected_words.extend(
+                linguistic_rejected_words
             )
 
             # Collect pdf attachments
