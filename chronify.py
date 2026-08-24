@@ -673,6 +673,7 @@ def update_topic_candidate_ledger(accepted_words, rejected_words):
     entries = load_topic_candidate_ledger(
         TOPIC_CANDIDATES_FILE
     )
+    new_candidates_added = False
 
     for word, (prefix, section) in list(entries.items()):
         if section == "TO REVIEW" and prefix in SETTLED_PREFIXES:
@@ -685,17 +686,19 @@ def update_topic_candidate_ledger(accepted_words, rejected_words):
     for word in sorted(accepted_words):
         if word not in entries:
             entries[word] = ("?+", "TO REVIEW")
+            new_candidates_added = True
 
     for word in sorted(set(rejected_words) - accepted_words):
         if word not in entries:
             entries[word] = ("?-", "TO REVIEW")
+            new_candidates_added = True
 
     write_topic_candidate_ledger(
         TOPIC_CANDIDATES_FILE,
         entries
     )
 
-    return entries
+    return entries, new_candidates_added
 
 
 # ==========================================
@@ -1096,17 +1099,39 @@ def print_initial_candidate_review(candidate_entries, topics_dict):
     print("=" * 80)
     print("TOPIC-PRÜFUNG ERFORDERLICH")
     print()
-    print(f"Zu prüfende Topic-Kandidaten: {review_count}")
-    print(f"Nutzbare Topics: {len(topics_dict)}")
+    print(
+        f"Die Datei {TOPIC_CANDIDATES_FILE} steuert die Anzeige von Topics "
+        f"in der Datei {os.path.basename(OUTPUT_CSV)}."
+    )
     print()
-    print(f"Bitte prüfen: {TOPIC_CANDIDATES_FILE}")
-    print("?+ kennzeichnet vorläufig positiv bewertete Kandidaten.")
-    print("?- kennzeichnet vorläufig abgelehnte Kandidaten.")
-    print("Das ? bedeutet, dass noch keine endgültige Entscheidung getroffen wurde.")
+    print("Aktuell haben Sie")
     print()
-    print("Ändern Sie die Präfixe der Wörter, die Sie entscheiden möchten.")
-    print("Abgeschlossene Entscheidungen werden beim nächsten Lauf übernommen.")
-    print("Bis positive Entscheidungen unter REVIEWED stehen, werden keine nutzbaren Topics angezeigt.")
+    print(f"- Nutzbare Topics: {len(topics_dict)}")
+    print(f"- Kandidaten: {review_count}")
+    print()
+    print(
+        f"Öffnen Sie die Datei {TOPIC_CANDIDATES_FILE} und entscheiden Sie "
+        "mittels der Präfixe über die Verwendung als Topic. Ihre "
+        "Entscheidungen werden beim nächsten Lauf als Einstellung für die "
+        "Anzeige übernommen."
+    )
+    print()
+    print("Präfixe:")
+    print()
+    print("?+ Potentiell guter Kandidat, Entscheidung über die Verwendung als Topic steht noch aus")
+    print("?- Potentiell schlechter Kandidat, Entscheidung über die Verwendung als Topic steht noch aus")
+    print("+  Verwendung als Topic")
+    print("-  Keine Verwendung als Topic")
+    print("*+ Verwendung als Topic, kann programmatisch nicht verändert werden")
+    print("*- Keine Verwendung als Topic, kann programmatisch nicht verändert werden")
+    print()
+    print("Sektionen:")
+    print()
+    print("TO REVIEW: Topic-Kandidaten")
+    print("REVIEWED: Aktuelle Einstellung")
+    print()
+    print("Hinweis: Sie können Präfixe in beiden Sektionen ändern.")
+    print()
     print("=" * 80)
 
 
@@ -1250,10 +1275,10 @@ def main():
 
     eml_rows, pdf_rows, accepted_words, rejected_words = collect_emails()
 
-    ledger_existed = os.path.exists(
-        TOPIC_CANDIDATES_FILE
-    )
-    candidate_entries = update_topic_candidate_ledger(
+    (
+        candidate_entries,
+        new_candidates_added
+    ) = update_topic_candidate_ledger(
         accepted_words,
         rejected_words
     )
@@ -1265,7 +1290,7 @@ def main():
 
     topics_dict = update_topics(candidate_entries)
 
-    if not ledger_existed:
+    if new_candidates_added:
         print_initial_candidate_review(
             candidate_entries,
             topics_dict
