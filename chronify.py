@@ -2,6 +2,7 @@ import os
 import csv
 import hashlib
 import json
+import logging
 import re
 import stanza
 from pypdf import PdfReader
@@ -10,6 +11,8 @@ from pathlib import Path
 from email import policy
 from email.parser import BytesParser
 from email.utils import parsedate_to_datetime, parseaddr
+
+logging.getLogger("pypdf").setLevel(logging.ERROR)
 
 # =========================================================================================
 # Chronify - Turn emails, documents and attachments into a structured, searchable timeline.
@@ -404,8 +407,9 @@ def get_pdf_linguistic_result(
             "accepted_words": [],
             "rejected_words": []
         }
-        print()
-        print(f"WARNUNG: PDF enthält keinen extrahierbaren Text: {pdf_path}")
+        print("WARNUNG (Text nicht extrahierbar)")
+        print(f"  {pdf_path.name}")
+        print(f"  {os.path.relpath(pdf_path.parent)}{os.sep}")
 
     status = "text" if pdf_text else "no_text"
     result = (
@@ -915,11 +919,15 @@ def collect_emails():
                                 )
 
                     if physical_pdf_path is None:
-                        print()
-                        print("WARNUNG: PDF-Anhang nicht aufgelöst")
-                        print(f"  Anhang: {filename}")
+                        mail_date = (
+                            dt.strftime("%d.%m.%Y")
+                            if dt else ""
+                        )
+                        print("WARNUNG (Anhang nicht aufgelöst)")
+                        print(f"  {filename}")
+                        print(f"  {direction} – {mail_date}")
+                        print(f"  Betreff: {mail_subject}")
                         print(f"  EML: {eml_file.name}")
-                        print(f"  Richtung: {direction}")
 
                     saved_filename = (
                         physical_pdf_path.name
