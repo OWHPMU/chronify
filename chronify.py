@@ -4,13 +4,12 @@ import hashlib
 import json
 import re
 import stanza
+from pypdf import PdfReader
 
 from pathlib import Path
 from email import policy
 from email.parser import BytesParser
 from email.utils import parsedate_to_datetime, parseaddr
-
-#from pypdf import PdfReader
 
 # =========================================================================================
 # Chronify - Turn emails, documents and attachments into a structured, searchable timeline.
@@ -258,6 +257,165 @@ def create_preview(text):
         return text
 
     return text[:TEXT_PREVIEW_LENGTH] + "..."
+
+
+# ==========================================
+# PDF TEXT
+# ==========================================
+
+def build_physical_pdf_index():
+    pdf_index = {
+        "empfangen": {},
+        "gesendet": {}
+    }
+
+    pdf_root = Path(PDF_ROOT_DIR)
+
+    if not pdf_root.exists():
+        print()
+        print(f"WARNUNG: PDF-Verzeichnis fehlt: {PDF_ROOT_DIR}")
+        return pdf_index
+
+    for direction in pdf_index:
+        direction_dir = pdf_root / direction
+
+        if not direction_dir.exists():
+            print()
+            print(
+                "WARNUNG: PDF-Richtungsverzeichnis fehlt: "
+                f"{direction_dir}"
+            )
+            continue
+
+        pdf_paths = (
+            path
+            for path in direction_dir.rglob("*")
+            if path.is_file() and path.suffix.lower() == ".pdf"
+        )
+
+        for pdf_path in sorted(pdf_paths):
+            try:
+                content_hash = hashlib.sha256(
+                    pdf_path.read_bytes()
+                ).hexdigest()
+            except OSError as ex:
+                print()
+                print(f"WARNUNG: PDF konnte nicht gelesen werden: {pdf_path}")
+                print(ex)
+                continue
+
+            pdf_index[direction].setdefault(
+                content_hash,
+                []
+            ).append(pdf_path)
+
+    for direction, hashes in pdf_index.items():
+        for paths in hashes.values():
+            paths.sort(key=lambda path: str(path))
+
+            if len(paths) > 1:
+                print()
+                print(
+                    "WARNUNG: Byte-identische physische PDFs gefunden "
+                    f"({direction}); verwendet wird: {paths[0]}"
+                )
+                for path in paths:
+                    print(f"  {path}")
+
+    return pdf_index
+
+
+def extract_pdf_text(pdf_path):
+    reader = PdfReader(str(pdf_path))
+    page_texts = []
+
+    for page in reader.pages:
+        text = page.extract_text()
+
+        if text:
+            page_texts.append(text)
+
+    return "\n".join(page_texts).strip()
+
+
+def get_pdf_linguistic_result(
+    pdf_path,
+    content_hash,
+    analysis_cache,
+    current_source_ids,
+    pdf_results
+):
+    source_id = "pdf:" + content_hash
+    current_source_ids.add(source_id)
+
+    if source_id in pdf_results:
+        return pdf_results[source_id]
+
+    try:
+        pdf_text = extract_pdf_text(pdf_path)
+    except Exception as ex:
+        print()
+        print(f"WARNUNG: PDF-Text konnte nicht extrahiert werden: {pdf_path}")
+        print(ex)
+
+        cached_analysis = analysis_cache.get(source_id)
+
+        if (
+            cached_analysis is not None
+            and cached_analysis["content_hash"] == content_hash
+        ):
+            result = (
+                "",
+                cached_analysis["accepted_words"],
+                cached_analysis["rejected_words"],
+                "extraction_failed"
+            )
+        else:
+            result = ("", [], [], "extraction_failed")
+
+        pdf_results[source_id] = result
+        return result
+
+    cached_analysis = analysis_cache.get(source_id)
+
+    if (
+        cached_analysis is not None
+        and cached_analysis["content_hash"] == content_hash
+    ):
+        linguistic_accepted_words = cached_analysis["accepted_words"]
+        linguistic_rejected_words = cached_analysis["rejected_words"]
+    elif pdf_text:
+        (
+            analyzed_accepted_words,
+            analyzed_rejected_words
+        ) = analyze_linguistic_words(pdf_text)
+        linguistic_accepted_words = sorted(analyzed_accepted_words)
+        linguistic_rejected_words = sorted(analyzed_rejected_words)
+        analysis_cache[source_id] = {
+            "content_hash": content_hash,
+            "accepted_words": linguistic_accepted_words,
+            "rejected_words": linguistic_rejected_words
+        }
+    else:
+        linguistic_accepted_words = []
+        linguistic_rejected_words = []
+        analysis_cache[source_id] = {
+            "content_hash": content_hash,
+            "accepted_words": [],
+            "rejected_words": []
+        }
+        print()
+        print(f"WARNUNG: PDF enthält keinen extrahierbaren Text: {pdf_path}")
+
+    status = "text" if pdf_text else "no_text"
+    result = (
+        pdf_text,
+        linguistic_accepted_words,
+        linguistic_rejected_words,
+        status
+    )
+    pdf_results[source_id] = result
+    return result
 
 
 # ==========================================
@@ -611,6 +769,8 @@ def collect_emails():
 
     accepted_words = set()
     rejected_words = []
+    physical_pdf_index = build_physical_pdf_index()
+    pdf_results = {}
     analysis_cache = load_analysis_cache(
         ANALYSIS_CACHE_FILE
     )
@@ -689,6 +849,10 @@ def collect_emails():
 
             # Collect pdf attachments
             pdf_attachments = []
+            pdf_topic_texts = []
+            direction = get_direction(
+                str(eml_file.parent)
+            )
 
             for part in msg.walk():
                 filename = part.get_filename()
@@ -699,8 +863,83 @@ def collect_emails():
                 if filename.lower().endswith(".pdf"):
                     pdf_attachments.append(filename)
 
+                    try:
+                        attachment_bytes = part.get_payload(
+                            decode=True
+                        )
+                    except Exception as ex:
+                        attachment_bytes = None
+                        print()
+                        print("WARNUNG: PDF-Anhang konnte nicht dekodiert werden")
+                        print(f"  Anhang: {filename}")
+                        print(f"  EML: {eml_file.name}")
+                        print(ex)
+                    physical_pdf_path = None
+                    pdf_status = "unresolved"
+
+                    if attachment_bytes is not None:
+                        attachment_hash = hashlib.sha256(
+                            attachment_bytes
+                        ).hexdigest()
+                        matching_paths = physical_pdf_index.get(
+                            direction,
+                            {}
+                        ).get(attachment_hash, [])
+
+                        if matching_paths:
+                            physical_pdf_path = matching_paths[0]
+                            (
+                                pdf_text,
+                                pdf_accepted_words,
+                                pdf_rejected_words,
+                                pdf_status
+                            ) = get_pdf_linguistic_result(
+                                physical_pdf_path,
+                                attachment_hash,
+                                analysis_cache,
+                                current_source_ids,
+                                pdf_results
+                            )
+                            accepted_words.update(
+                                filter_review_words(
+                                    pdf_accepted_words
+                                )
+                            )
+                            rejected_words.extend(
+                                pdf_rejected_words
+                            )
+
+                            if pdf_text:
+                                pdf_topic_texts.append(
+                                    pdf_text
+                                )
+
+                    if physical_pdf_path is None:
+                        print()
+                        print("WARNUNG: PDF-Anhang nicht aufgelöst")
+                        print(f"  Anhang: {filename}")
+                        print(f"  EML: {eml_file.name}")
+                        print(f"  Richtung: {direction}")
+
+                    saved_filename = (
+                        physical_pdf_path.name
+                        if physical_pdf_path is not None
+                        else None
+                    )
+                    display_filename = filename
+
+                    if (
+                        saved_filename is not None
+                        and saved_filename != filename
+                    ):
+                        display_filename = (
+                            f"{filename} ({saved_filename})"
+                        )
+
                     pdf_rows.append({
                         "_sort_dt": dt,
+                        "_resolved": physical_pdf_path is not None,
+                        "_pdf_status": pdf_status,
 
                         "Anhang_vom":
                             dt.strftime("%d.%m.%Y"),
@@ -709,12 +948,19 @@ def collect_emails():
                             dt.strftime("%H:%M"),
 
                         "Richtung":
-                            get_direction(
-                                str(eml_file.parent)
-                            ),
+                            direction,
 
                         "Dateiname":
-                            filename,
+                            display_filename,
+
+                        "Pfad":
+                            (
+                                os.path.relpath(
+                                    physical_pdf_path.parent
+                                ) + os.sep
+                                if physical_pdf_path is not None
+                                else ""
+                            ),
 
                         "EML_Dateiname":
                             eml_file.name
@@ -723,6 +969,9 @@ def collect_emails():
             eml_rows.append({
                 "_sort_dt": dt,
                 "_mailtext": mailtext,
+                "_topic_text": "\n".join(
+                    [mailtext] + pdf_topic_texts
+                ),
 
                 "E_Mail_vom":
                     dt.strftime("%d.%m.%Y")
@@ -856,7 +1105,7 @@ def print_initial_candidate_review(candidate_entries, topics_dict):
 def detect_timeline_topics(eml_rows, topics_dict):
     for row in eml_rows:
         row["Topics"] = detect_topics(
-            row["_mailtext"],
+            row.get("_topic_text", row["_mailtext"]),
             topics_dict
         )
 
@@ -906,6 +1155,7 @@ def write_pdf_attachment_csv(pdf_rows):
         "Uhrzeit",
         "Richtung",
         "Dateiname",
+        "Pfad",
         "EML_Dateiname"
     ]
 
@@ -937,7 +1187,27 @@ def print_summary(
 
     print()
     print(f"EMLs gefunden: {len(eml_rows)}")
-    print(f"PDFs gefunden: {len(pdf_rows)}")
+    print(f"PDF-Anhänge in EMLs: {len(pdf_rows)}")
+    print(
+        "PDF-Anhänge physisch aufgelöst: "
+        f"{sum(row['_resolved'] for row in pdf_rows)}"
+    )
+    print(
+        "PDF-Anhänge mit extrahierbarem Text: "
+        f"{sum(row['_pdf_status'] == 'text' for row in pdf_rows)}"
+    )
+    print(
+        "PDF-Anhänge ohne extrahierbaren Text: "
+        f"{sum(row['_pdf_status'] == 'no_text' for row in pdf_rows)}"
+    )
+    print(
+        "PDF-Anhänge mit Extraktionsfehler: "
+        f"{sum(row['_pdf_status'] == 'extraction_failed' for row in pdf_rows)}"
+    )
+    print(
+        "PDF-Anhänge nicht aufgelöst: "
+        f"{sum(not row['_resolved'] for row in pdf_rows)}"
+    )
 
     print()
     print("Topic-Kandidaten:")
