@@ -610,7 +610,10 @@ def load_topic_candidate_ledger(filepath):
             seen_sections.add(current_section)
             continue
 
-        if current_section is None or line.startswith("#"):
+        if line.startswith("#"):
+            continue
+
+        if current_section is None:
             raise ValueError(
                 f"Invalid topic candidate ledger: {filepath}"
             )
@@ -673,6 +676,7 @@ def update_topic_candidate_ledger(accepted_words, rejected_words):
     entries = load_topic_candidate_ledger(
         TOPIC_CANDIDATES_FILE
     )
+    initial_creation = not entries
     new_candidates_added = False
 
     for word, (prefix, section) in list(entries.items()):
@@ -690,7 +694,10 @@ def update_topic_candidate_ledger(accepted_words, rejected_words):
 
     for word in sorted(set(rejected_words) - accepted_words):
         if word not in entries:
-            entries[word] = ("?-", "TO REVIEW")
+            if initial_creation:
+                entries[word] = ("-", "REVIEWED")
+            else:
+                entries[word] = ("?-", "TO REVIEW")
             new_candidates_added = True
 
     write_topic_candidate_ledger(
