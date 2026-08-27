@@ -1096,12 +1096,7 @@ def update_topics(candidate_entries):
     return sorted_topics
 
 
-def print_initial_candidate_review(candidate_entries, topics_dict):
-    review_count = sum(
-        section == "TO REVIEW"
-        for _, section in candidate_entries.values()
-    )
-
+def print_initial_candidate_review():
     print()
     print("=" * 80)
     print("TOPIC-PRÜFUNG ERFORDERLICH")
@@ -1111,11 +1106,6 @@ def print_initial_candidate_review(candidate_entries, topics_dict):
         f"in der Datei {os.path.basename(OUTPUT_CSV)}."
     )
     print()
-    print("Aktuell haben Sie")
-    print()
-    print(f"- Nutzbare Topics: {len(topics_dict)}")
-    print(f"- Kandidaten: {review_count}")
-    print()
     print(
         f"Öffnen Sie die Datei {TOPIC_CANDIDATES_FILE} und entscheiden Sie "
         "mittels der Präfixe über die Verwendung als Topic. Ihre "
@@ -1124,21 +1114,18 @@ def print_initial_candidate_review(candidate_entries, topics_dict):
     )
     print()
     print("Präfixe:")
-    print()
-    print("?+ Potentiell guter Kandidat, Entscheidung über die Verwendung als Topic steht noch aus")
-    print("?- Potentiell schlechter Kandidat, Entscheidung über die Verwendung als Topic steht noch aus")
-    print("+  Verwendung als Topic")
-    print("-  Keine Verwendung als Topic")
-    print("*+ Verwendung als Topic, kann programmatisch nicht verändert werden")
-    print("*- Keine Verwendung als Topic, kann programmatisch nicht verändert werden")
+    print("  ?+ Potentiell guter Kandidat, Entscheidung über die Verwendung als Topic steht noch aus")
+    print("  ?- Potentiell schlechter Kandidat, Entscheidung über die Verwendung als Topic steht noch aus")
+    print("  +  Verwendung als Topic")
+    print("  -  Keine Verwendung als Topic")
+    print("  *+ Verwendung als Topic, kann programmatisch nicht verändert werden")
+    print("  *- Keine Verwendung als Topic, kann programmatisch nicht verändert werden")
     print()
     print("Sektionen:")
-    print()
-    print("TO REVIEW: Topic-Kandidaten")
-    print("REVIEWED: Aktuelle Einstellung")
+    print("  TO REVIEW: Topic-Kandidaten")
+    print("  REVIEWED: Aktuelle Einstellung")
     print()
     print("Hinweis: Sie können Präfixe in beiden Sektionen ändern.")
-    print()
     print("=" * 80)
 
 
@@ -1210,21 +1197,19 @@ def write_pdf_attachment_csv(pdf_rows):
         writer.writerows(pdf_rows)
 
 
-def print_summary(
-    SCRIPT_VERSION,
-    eml_rows,
-    pdf_rows,
-    TOPIC_CANDIDATES_FILE,
-    TOPICS_FILE,
-    OUTPUT_CSV,
-    PDF_OUTPUT_CSV
-):
-    print()
+def print_run_header():
     print("=" * 80)
     print(f"Chronify {SCRIPT_VERSION}")
+    print()
     print("Verwandelt E-Mails, Dokumente und Anhänge in eine strukturierte, durchsuchbare Timeline.")
+    print()
     print("=" * 80)
+    print()
+    print("Lese E-Mails und Anhänge ...")
+    print()
 
+
+def print_source_statistics(eml_rows, pdf_rows):
     print()
     print(f"EMLs gefunden: {len(eml_rows)}")
     print(f"PDF-Anhänge in EMLs: {len(pdf_rows)}")
@@ -1249,26 +1234,26 @@ def print_summary(
         f"{sum(not row['_resolved'] for row in pdf_rows)}"
     )
 
+
+def print_topic_state(candidate_entries, topics_dict):
     print()
-    print("Topic-Kandidaten:")
-    print(TOPIC_CANDIDATES_FILE)
+    print("Aktuell haben Sie:")
+    print(f"  Nutzbare Topics: {len(topics_dict)}")
+    print(
+        "  Kandidaten: "
+        f"{sum(section == 'TO REVIEW' for _, section in candidate_entries.values())}"
+    )
 
-    if os.path.exists(TOPICS_FILE):
-        print()
-        print("Topics:")
-        print(TOPICS_FILE)
 
+def print_summary():
     print()
-    print("CSV erzeugt:")
-    print(OUTPUT_CSV)
-
+    print(f"Topic-Kandidaten: {TOPIC_CANDIDATES_FILE}")
+    print(f"Topics: {TOPICS_FILE}")
     print()
-    print("PDF CSV erzeugt:")
-    print(PDF_OUTPUT_CSV)
-
+    print(f"Timeline-CSV erzeugt: {OUTPUT_CSV}")
+    print(f"PDF-Anhang-CSV erzeugt: {PDF_OUTPUT_CSV}")
     print()
     print("=" * 80)
-    print()
 
 
 # ==========================================
@@ -1276,11 +1261,17 @@ def print_summary(
 # ==========================================
 
 def main():
+    print_run_header()
+
     # ==========================================
     # EML EINLESEN
     # ==========================================
 
     eml_rows, pdf_rows, accepted_words, rejected_words = collect_emails()
+
+    print_source_statistics(eml_rows, pdf_rows)
+    print()
+    print("Aktualisiere Topics ...")
 
     (
         candidate_entries,
@@ -1297,11 +1288,10 @@ def main():
 
     topics_dict = update_topics(candidate_entries)
 
+    print_topic_state(candidate_entries, topics_dict)
+
     if new_candidates_added:
-        print_initial_candidate_review(
-            candidate_entries,
-            topics_dict
-        )
+        print_initial_candidate_review()
 
     detect_timeline_topics(eml_rows, topics_dict)
 
@@ -1318,15 +1308,7 @@ def main():
     # AUSGABE
     # ==========================================
 
-    print_summary(
-        SCRIPT_VERSION,
-        eml_rows,
-        pdf_rows,
-        TOPIC_CANDIDATES_FILE,
-        TOPICS_FILE,
-        OUTPUT_CSV,
-        PDF_OUTPUT_CSV
-    )
+    print_summary()
 
 
 
