@@ -1,3 +1,4 @@
+import argparse
 import os
 import csv
 import hashlib
@@ -6,6 +7,11 @@ import logging
 import re
 import stanza
 from pypdf import PdfReader
+
+from noun_families import (
+    analyze_contextual_evidence,
+    plan_initial_noun_family_states
+)
 
 from pathlib import Path
 from email import policy
@@ -672,7 +678,11 @@ def write_topic_candidate_ledger(filepath, entries):
         f.write("\n".join(lines) + "\n")
 
 
-def update_topic_candidate_ledger(accepted_words, rejected_words):
+def update_topic_candidate_ledger(
+    accepted_words,
+    rejected_words,
+    initial_candidate_states=None
+):
     entries = load_topic_candidate_ledger(
         TOPIC_CANDIDATES_FILE
     )
@@ -689,7 +699,17 @@ def update_topic_candidate_ledger(accepted_words, rejected_words):
 
     for word in sorted(accepted_words):
         if word not in entries:
-            entries[word] = ("?+", "TO REVIEW")
+            prefix = (
+                initial_candidate_states.get(word, "?+")
+                if initial_creation and initial_candidate_states is not None
+                else "?+"
+            )
+            section = (
+                "TO REVIEW"
+                if prefix in PROVISIONAL_PREFIXES
+                else "REVIEWED"
+            )
+            entries[word] = (prefix, section)
             new_candidates_added = True
 
     for word in sorted(set(rejected_words) - accepted_words):
@@ -777,7 +797,7 @@ def print_duplicate_source_warnings(source_files):
 
 
 
-def collect_emails():
+def collect_emails(family_sources=None, persist_analysis_cache=True):
     eml_rows = []
     pdf_rows = []
 
@@ -791,6 +811,7 @@ def collect_emails():
     original_analysis_cache = dict(analysis_cache)
     current_source_ids = set()
     source_files = {}
+    family_pdf_source_ids = set()
 
     for eml_file in Path(ROOT_DIR).rglob("*.eml"):
         try:
@@ -823,6 +844,13 @@ def collect_emails():
             mailtext = clean_mail_text(
                 mailtext_raw
             )
+
+            if family_sources is not None:
+                family_sources.append({
+                    "source_type": "EML",
+                    "source": os.path.relpath(eml_file),
+                    "text": mailtext
+                })
 
             # Collect Words
             cached_analysis = analysis_cache.get(source_id)
@@ -927,6 +955,19 @@ def collect_emails():
                                 pdf_topic_texts.append(
                                     pdf_text
                                 )
+                                pdf_source_id = "pdf:" + attachment_hash
+                                if (
+                                    family_sources is not None
+                                    and pdf_source_id not in family_pdf_source_ids
+                                ):
+                                    family_sources.append({
+                                        "source_type": "PDF",
+                                        "source": os.path.relpath(
+                                            physical_pdf_path
+                                        ),
+                                        "text": pdf_text
+                                    })
+                                    family_pdf_source_ids.add(pdf_source_id)
 
                     if physical_pdf_path is None:
                         mail_date = (
@@ -1058,7 +1099,10 @@ def collect_emails():
         if source_id in analysis_cache
     }
 
-    if analysis_cache != original_analysis_cache:
+    if (
+        persist_analysis_cache
+        and analysis_cache != original_analysis_cache
+    ):
         write_analysis_cache(
             ANALYSIS_CACHE_FILE,
             analysis_cache
@@ -1256,6 +1300,100 @@ def print_summary():
     print("=" * 80)
 
 
+def run_noun_family_dry_run():
+    family_sources = []
+    _, _, accepted_words, _ = collect_emails(
+        family_sources=family_sources,
+        persist_analysis_cache=False
+    )
+    evidence = analyze_contextual_evidence(
+        accepted_words,
+        family_sources
+    )
+    plan = plan_initial_noun_family_states(
+        accepted_words,
+        evidence
+    )
+    print_initial_noun_family_report(accepted_words, plan)
+
+
+def print_initial_noun_family_report(accepted_words, plan):
+    states = plan["states"]
+    families = plan["families"]
+    fixed_negatives = plan["fixed_negatives"]
+    ambiguous = plan["ambiguous_case_candidates"]
+    to_review_count = sum(state == "?+" for state in states.values())
+    derivatives = sum(state == "-" for state in states.values())
+    fixed_count = sum(state == "*-" for state in states.values())
+    independent_count = to_review_count - len(families)
+    reduction = derivatives + fixed_count
+    percentage = reduction / len(accepted_words) * 100 if accepted_words else 0
+
+    print()
+    print("INITIAL NOUN-FAMILY DRY RUN (no output files will be changed)")
+    print()
+    print(f"Current automatically positive candidate count: {len(accepted_words)}")
+    print(f"Detected safe noun families: {len(families)}")
+    print(f"Representatives that would become ?+: {len(families)}")
+    print(f"Ordinary derivatives that would become -: {derivatives}")
+    print(f"Fixed negatives that would become *-: {fixed_count}")
+    print(f"Candidates remaining independently reviewable: {independent_count}")
+    print(f"Estimated resulting TO REVIEW count: {to_review_count}")
+    print(f"Estimated reduction in TO REVIEW rows: {reduction}")
+    print(f"Estimated reduction percentage: {percentage:.2f}%")
+    print()
+    for reason_set in ({"LEMMA"}, {"CASE"}, {"CASE", "LEMMA"}):
+        label = " + ".join(sorted(reason_set))
+        count = sum(family["reasons"] == reason_set for family in families)
+        print(f"{label} families: {count}")
+
+    print()
+    print("PROPOSED FIXED NEGATIVES")
+    print()
+    if not fixed_negatives:
+        print("None")
+    for candidate in sorted(fixed_negatives, key=lambda word: (word.casefold(), word)):
+        candidate_evidence = plan["evidence"][candidate]
+        print(f"Candidate: {candidate}")
+        print(f"Reason: {fixed_negatives[candidate]}")
+        print(
+            "Occurrence summary: "
+            f"noun/proper-noun={candidate_evidence['noun']}, "
+            f"non-noun={candidate_evidence['non_noun']}, "
+            f"compound fragments={candidate_evidence['compound_fragment']}, "
+            f"ambiguous={candidate_evidence['ambiguous']}"
+        )
+        example_key = (
+            "compound_fragment"
+            if fixed_negatives[candidate] == "COMPOUND_FRAGMENT"
+            else "non_noun"
+        )
+        example = candidate_evidence["examples"].get(example_key)
+        if example:
+            print(f"Evidence: {example['context']}")
+        print()
+
+    print("AMBIGUOUS CASE CANDIDATES")
+    print()
+    if not ambiguous:
+        print("None")
+    for candidate in sorted(ambiguous, key=lambda word: (word.casefold(), word)):
+        print(f"  {candidate}: {ambiguous[candidate]}")
+
+    print()
+    print("REPRESENTATIVE FAMILY SAMPLE")
+    print()
+    for family in families[:100]:
+        derivatives = [
+            member for member in family["members"]
+            if member != family["representative"]
+        ]
+        print(f"Representative: {family['representative']}")
+        print(f"Derivatives: {', '.join(derivatives)}")
+        print(f"Evidence: {' + '.join(sorted(family['reasons']))}")
+        print()
+
+
 # ==========================================
 # Main application
 # ==========================================
@@ -1267,7 +1405,25 @@ def main():
     # EML EINLESEN
     # ==========================================
 
-    eml_rows, pdf_rows, accepted_words, rejected_words = collect_emails()
+    initial_creation = not load_topic_candidate_ledger(
+        TOPIC_CANDIDATES_FILE
+    )
+    family_sources = [] if initial_creation else None
+    eml_rows, pdf_rows, accepted_words, rejected_words = collect_emails(
+        family_sources=family_sources
+    )
+
+    initial_candidate_states = None
+    if initial_creation:
+        family_evidence = analyze_contextual_evidence(
+            accepted_words,
+            family_sources
+        )
+        family_plan = plan_initial_noun_family_states(
+            accepted_words,
+            family_evidence
+        )
+        initial_candidate_states = family_plan["states"]
 
     print_source_statistics(eml_rows, pdf_rows)
     print()
@@ -1278,7 +1434,8 @@ def main():
         new_candidates_added
     ) = update_topic_candidate_ledger(
         accepted_words,
-        rejected_words
+        rejected_words,
+        initial_candidate_states=initial_candidate_states
     )
 
 
@@ -1317,4 +1474,15 @@ def main():
 # ==========================================
 
 if __name__ == "__main__":
-    main()
+    parser = argparse.ArgumentParser()
+    parser.add_argument(
+        "--noun-family-dry-run",
+        action="store_true",
+        help="report safe noun families without changing Chronify output files"
+    )
+    arguments = parser.parse_args()
+
+    if arguments.noun_family_dry_run:
+        run_noun_family_dry_run()
+    else:
+        main()
