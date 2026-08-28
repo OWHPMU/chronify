@@ -688,13 +688,18 @@ def update_topic_candidate_ledger(
         TOPIC_CANDIDATES_FILE
     )
     initial_creation = not entries
-    new_candidates_added = False
 
     for word, (prefix, section) in list(entries.items()):
         if section == "TO REVIEW" and prefix in SETTLED_PREFIXES:
             entries[word] = (prefix, "REVIEWED")
         elif section == "REVIEWED" and prefix in PROVISIONAL_PREFIXES:
             entries[word] = (prefix, "TO REVIEW")
+
+    previous_to_review_words = {
+        word
+        for word, (_, section) in entries.items()
+        if section == "TO REVIEW"
+    }
 
     accepted_words = set(accepted_words)
     rejected_words = set(rejected_words) - accepted_words
@@ -721,7 +726,6 @@ def update_topic_candidate_ledger(
                 else "REVIEWED"
             )
             entries[word] = (prefix, section)
-            new_candidates_added = True
 
     for word in sorted(rejected_words):
         if word not in entries:
@@ -729,7 +733,6 @@ def update_topic_candidate_ledger(
                 entries[word] = ("-", "REVIEWED")
             else:
                 entries[word] = ("?-", "TO REVIEW")
-            new_candidates_added = True
 
     if family_plan is not None:
         reopened_representatives = _find_reopened_family_representatives(
@@ -754,12 +757,21 @@ def update_topic_candidate_ledger(
                 if prefix not in {"*+", "*-"}:
                     entries[word] = (derivative_prefix, "REVIEWED")
 
+    final_to_review_words = {
+        word
+        for word, (_, section) in entries.items()
+        if section == "TO REVIEW"
+    }
+    review_required = bool(
+        final_to_review_words - previous_to_review_words
+    )
+
     write_topic_candidate_ledger(
         TOPIC_CANDIDATES_FILE,
         entries
     )
 
-    return entries, new_candidates_added
+    return entries, review_required
 
 
 def _find_reopened_family_representatives(
@@ -1498,7 +1510,7 @@ def main():
 
     (
         candidate_entries,
-        new_candidates_added
+        review_required
     ) = update_topic_candidate_ledger(
         accepted_words,
         rejected_words,
@@ -1515,7 +1527,7 @@ def main():
 
     print_topic_state(candidate_entries, topics_dict)
 
-    if new_candidates_added:
+    if review_required:
         print_initial_candidate_review()
 
     detect_timeline_topics(eml_rows, topics_dict)

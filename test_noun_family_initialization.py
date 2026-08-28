@@ -239,6 +239,9 @@ class LedgerReconciliationTests(unittest.TestCase):
             }
         )
 
+    def write_ledger_entries(self, entries):
+        chronify.write_topic_candidate_ledger(str(self.ledger), entries)
+
     def family_plan(self, forms, representative="Antrag"):
         candidate_evidence = {
             form: evidence(noun=1, lemmas={representative: 1})
@@ -250,12 +253,13 @@ class LedgerReconciliationTests(unittest.TestCase):
         )
 
     def reconcile(self, accepted, rejected=(), family_plan=None):
-        entries, _ = chronify.update_topic_candidate_ledger(
+        entries, review_required = chronify.update_topic_candidate_ledger(
             set(accepted),
             set(rejected),
             family_plan=family_plan
         )
-        return {word: prefix for word, (prefix, _) in entries.items()}
+        states = {word: prefix for word, (prefix, _) in entries.items()}
+        return states, review_required
 
     def test_representative_states_propagate_to_unlocked_derivative(self):
         cases = [
@@ -271,7 +275,7 @@ class LedgerReconciliationTests(unittest.TestCase):
                     "Antrag": representative_state,
                     "Anträge": "+"
                 })
-                states = self.reconcile(
+                states, _ = self.reconcile(
                     {"Antrag", "Anträge"},
                     family_plan=self.family_plan({"Antrag", "Anträge"})
                 )
@@ -284,7 +288,7 @@ class LedgerReconciliationTests(unittest.TestCase):
                     "Antrag": "+",
                     "Anträge": derivative_state
                 })
-                states = self.reconcile(
+                states, _ = self.reconcile(
                     {"Antrag", "Anträge"},
                     family_plan=self.family_plan({"Antrag", "Anträge"})
                 )
@@ -294,7 +298,7 @@ class LedgerReconciliationTests(unittest.TestCase):
         for representative_state, expected_derivative in (("+", "+"), ("?+", "-")):
             with self.subTest(representative_state=representative_state):
                 self.write_entries({"Antrag": representative_state})
-                states = self.reconcile(
+                states, _ = self.reconcile(
                     {"Antrag", "Anträgen"},
                     family_plan=self.family_plan({"Antrag", "Anträgen"})
                 )
@@ -306,17 +310,19 @@ class LedgerReconciliationTests(unittest.TestCase):
             "Anträge": "*+",
             "Anträgen": "*-"
         })
-        states = self.reconcile(set(), family_plan=self.family_plan(set()))
+        states, _ = self.reconcile(
+            set(), family_plan=self.family_plan(set())
+        )
         self.assertEqual(states, {"Anträge": "*+", "Anträgen": "*-"})
 
     def test_deleted_observed_unlocked_candidate_is_restored(self):
         self.write_entries({"Bestehend": "-"})
-        states = self.reconcile({"Bestehend", "Neuwort"})
+        states, _ = self.reconcile({"Bestehend", "Neuwort"})
         self.assertEqual(states["Neuwort"], "?+")
 
     def test_disappearing_representative_reopens_surviving_derivative(self):
         self.write_entries({"Antrag": "+", "Anträge": "+"})
-        states = self.reconcile(
+        states, _ = self.reconcile(
             {"Anträge"},
             family_plan=self.family_plan({"Anträge"})
         )
@@ -324,7 +330,7 @@ class LedgerReconciliationTests(unittest.TestCase):
 
     def test_disappearing_representative_preserves_locked_derivative(self):
         self.write_entries({"Antrag": "+", "Anträge": "*+"})
-        states = self.reconcile(
+        states, _ = self.reconcile(
             {"Anträge"},
             family_plan=self.family_plan({"Anträge"})
         )
@@ -332,7 +338,7 @@ class LedgerReconciliationTests(unittest.TestCase):
 
     def test_disappearing_derivative_does_not_reopen_representative(self):
         self.write_entries({"Antrag": "+", "Anträge": "+"})
-        states = self.reconcile(
+        states, _ = self.reconcile(
             {"Antrag"},
             family_plan=self.family_plan({"Antrag"})
         )
@@ -344,7 +350,7 @@ class LedgerReconciliationTests(unittest.TestCase):
             "Anträge": "+",
             "Anträgen": "+"
         })
-        states = self.reconcile(
+        states, _ = self.reconcile(
             {"Anträge", "Anträgen"},
             family_plan=self.family_plan({"Anträge", "Anträgen"})
         )
@@ -368,24 +374,24 @@ class LedgerReconciliationTests(unittest.TestCase):
             candidate_evidence,
             candidate_evidence
         )
-        states = self.reconcile(candidate_evidence, family_plan=plan)
+        states, _ = self.reconcile(candidate_evidence, family_plan=plan)
         self.assertEqual(states["AirBnB"], "+")
         self.assertEqual(states["Werbungskosten"], "+")
 
     def test_candidate_remains_when_still_observed_elsewhere(self):
         self.write_entries({"Antrag": "+"})
-        states = self.reconcile({"Antrag"})
+        states, _ = self.reconcile({"Antrag"})
         self.assertEqual(states, {"Antrag": "+"})
 
     def test_repeated_reconciliation_is_deterministic(self):
         self.write_entries({"Antrag": "+", "Anträge": "-"})
         plan = self.family_plan({"Antrag", "Anträge", "Anträgen"})
-        first = self.reconcile(
+        first, _ = self.reconcile(
             {"Antrag", "Anträge", "Anträgen"},
             family_plan=plan
         )
         first_text = self.ledger.read_text(encoding="utf-8")
-        second = self.reconcile(
+        second, _ = self.reconcile(
             {"Antrag", "Anträge", "Anträgen"},
             family_plan=plan
         )
@@ -403,6 +409,113 @@ class LedgerReconciliationTests(unittest.TestCase):
                 chronify.update_topics(entries),
                 {"verfahren": ["verfahren"]}
             )
+
+    def test_new_independent_candidates_require_review(self):
+        cases = [
+            ({"Neuwort"}, set(), "?+"),
+            (set(), {"Fehlerwort"}, "?-")
+        ]
+        for accepted, rejected, expected_prefix in cases:
+            with self.subTest(expected_prefix=expected_prefix):
+                self.write_entries({"Gesperrt": "*+"})
+                states, review_required = self.reconcile(
+                    accepted,
+                    rejected
+                )
+                word = next(iter(accepted | rejected))
+                self.assertEqual(states[word], expected_prefix)
+                self.assertTrue(review_required)
+
+    def test_existing_provisional_candidates_do_not_require_review(self):
+        for prefix in ("?+", "?-"):
+            with self.subTest(prefix=prefix):
+                self.write_entries({"Foo": prefix})
+                states, review_required = self.reconcile({"Foo"})
+                self.assertEqual(states["Foo"], prefix)
+                self.assertFalse(review_required)
+
+    def test_existing_provisional_sign_change_does_not_require_review(self):
+        self.write_entries({"Antrag": "+", "Anträge": "?+"})
+        states, review_required = self.reconcile(
+            {"Anträge"},
+            family_plan=self.family_plan({"Anträge"})
+        )
+        self.assertEqual(states["Anträge"], "?-")
+        self.assertFalse(review_required)
+
+        self.write_entries({"Foo": "?-"})
+        states, review_required = self.reconcile({"Foo"})
+        self.assertEqual(states["Foo"], "?-")
+        self.assertFalse(review_required)
+
+    def test_new_family_derivatives_settled_by_propagation_need_no_review(self):
+        cases = (("+", "+"), ("?+", "-"))
+        for representative_prefix, derivative_prefix in cases:
+            with self.subTest(representative_prefix=representative_prefix):
+                self.write_entries({"Antrag": representative_prefix})
+                states, review_required = self.reconcile(
+                    {"Antrag", "Anträgen"},
+                    family_plan=self.family_plan({"Antrag", "Anträgen"})
+                )
+                self.assertEqual(states["Anträgen"], derivative_prefix)
+                self.assertFalse(review_required)
+
+    def test_disappearing_settled_representative_requires_review(self):
+        self.write_entries({"Antrag": "+", "Anträge": "+"})
+        states, review_required = self.reconcile(
+            {"Anträge"},
+            family_plan=self.family_plan({"Anträge"})
+        )
+        self.assertEqual(states["Anträge"], "?-")
+        self.assertTrue(review_required)
+
+    def test_old_provisional_membership_does_not_warn_repeatedly(self):
+        self.write_entries({"Foo": "?+", "Bar": "?-"})
+        _, first_review_required = self.reconcile({"Foo", "Bar"})
+        _, second_review_required = self.reconcile({"Foo", "Bar"})
+        self.assertFalse(first_review_required)
+        self.assertFalse(second_review_required)
+
+    def test_disappearing_provisional_candidate_does_not_require_review(self):
+        self.write_entries({"Foo": "?+"})
+        states, review_required = self.reconcile(set())
+        self.assertNotIn("Foo", states)
+        self.assertFalse(review_required)
+
+    def test_locked_rows_do_not_require_review(self):
+        self.write_entries({"Positiv": "*+", "Negativ": "*-"})
+        _, review_required = self.reconcile(set())
+        self.assertFalse(review_required)
+
+    def test_new_review_obligation_warns_only_on_first_run(self):
+        self.write_entries({"Bestehend": "+"})
+        _, first_review_required = self.reconcile(
+            {"Bestehend", "Neuwort"}
+        )
+        _, second_review_required = self.reconcile(
+            {"Bestehend", "Neuwort"}
+        )
+        self.assertTrue(first_review_required)
+        self.assertFalse(second_review_required)
+
+    def test_normalization_precedes_review_baseline(self):
+        cases = [
+            ("?+", "REVIEWED", "TO REVIEW"),
+            ("+", "TO REVIEW", "REVIEWED")
+        ]
+        for prefix, initial_section, final_section in cases:
+            with self.subTest(prefix=prefix):
+                self.write_ledger_entries({
+                    "Foo": (prefix, initial_section)
+                })
+                entries, review_required = (
+                    chronify.update_topic_candidate_ledger(
+                        {"Foo"},
+                        set()
+                    )
+                )
+                self.assertEqual(entries["Foo"], (prefix, final_section))
+                self.assertFalse(review_required)
 
 
 if __name__ == "__main__":
