@@ -212,5 +212,198 @@ class LedgerInitializationTests(unittest.TestCase):
                 self.assertEqual(entries["verfahren"], ("*-", "REVIEWED"))
 
 
+class LedgerReconciliationTests(unittest.TestCase):
+    def setUp(self):
+        self.temporary_directory = TemporaryDirectory()
+        self.addCleanup(self.temporary_directory.cleanup)
+        self.ledger = Path(
+            self.temporary_directory.name
+        ) / "topic_candidates.txt"
+        self.ledger_patch = patch.object(
+            chronify,
+            "TOPIC_CANDIDATES_FILE",
+            str(self.ledger)
+        )
+        self.ledger_patch.start()
+        self.addCleanup(self.ledger_patch.stop)
+
+    def write_entries(self, states):
+        chronify.write_topic_candidate_ledger(
+            str(self.ledger),
+            {
+                word: (
+                    prefix,
+                    "TO REVIEW" if prefix in {"?+", "?-"} else "REVIEWED"
+                )
+                for word, prefix in states.items()
+            }
+        )
+
+    def family_plan(self, forms, representative="Antrag"):
+        candidate_evidence = {
+            form: evidence(noun=1, lemmas={representative: 1})
+            for form in forms
+        }
+        return plan_initial_noun_family_states(
+            candidate_evidence,
+            candidate_evidence
+        )
+
+    def reconcile(self, accepted, rejected=(), family_plan=None):
+        entries, _ = chronify.update_topic_candidate_ledger(
+            set(accepted),
+            set(rejected),
+            family_plan=family_plan
+        )
+        return {word: prefix for word, (prefix, _) in entries.items()}
+
+    def test_representative_states_propagate_to_unlocked_derivative(self):
+        cases = [
+            ("+", "+"),
+            ("?+", "-"),
+            ("-", "-"),
+            ("*+", "+"),
+            ("*-", "-")
+        ]
+        for representative_state, expected_derivative in cases:
+            with self.subTest(representative_state=representative_state):
+                self.write_entries({
+                    "Antrag": representative_state,
+                    "Anträge": "+"
+                })
+                states = self.reconcile(
+                    {"Antrag", "Anträge"},
+                    family_plan=self.family_plan({"Antrag", "Anträge"})
+                )
+                self.assertEqual(states["Anträge"], expected_derivative)
+
+    def test_locked_derivatives_are_untouched(self):
+        for derivative_state in ("*+", "*-"):
+            with self.subTest(derivative_state=derivative_state):
+                self.write_entries({
+                    "Antrag": "+",
+                    "Anträge": derivative_state
+                })
+                states = self.reconcile(
+                    {"Antrag", "Anträge"},
+                    family_plan=self.family_plan({"Antrag", "Anträge"})
+                )
+                self.assertEqual(states["Anträge"], derivative_state)
+
+    def test_new_derivative_immediately_inherits_representative_state(self):
+        for representative_state, expected_derivative in (("+", "+"), ("?+", "-")):
+            with self.subTest(representative_state=representative_state):
+                self.write_entries({"Antrag": representative_state})
+                states = self.reconcile(
+                    {"Antrag", "Anträgen"},
+                    family_plan=self.family_plan({"Antrag", "Anträgen"})
+                )
+                self.assertEqual(states["Anträgen"], expected_derivative)
+
+    def test_absent_unlocked_is_removed_and_absent_lock_is_preserved(self):
+        self.write_entries({
+            "Antrag": "+",
+            "Anträge": "*+",
+            "Anträgen": "*-"
+        })
+        states = self.reconcile(set(), family_plan=self.family_plan(set()))
+        self.assertEqual(states, {"Anträge": "*+", "Anträgen": "*-"})
+
+    def test_deleted_observed_unlocked_candidate_is_restored(self):
+        self.write_entries({"Bestehend": "-"})
+        states = self.reconcile({"Bestehend", "Neuwort"})
+        self.assertEqual(states["Neuwort"], "?+")
+
+    def test_disappearing_representative_reopens_surviving_derivative(self):
+        self.write_entries({"Antrag": "+", "Anträge": "+"})
+        states = self.reconcile(
+            {"Anträge"},
+            family_plan=self.family_plan({"Anträge"})
+        )
+        self.assertEqual(states, {"Anträge": "?-"})
+
+    def test_disappearing_representative_preserves_locked_derivative(self):
+        self.write_entries({"Antrag": "+", "Anträge": "*+"})
+        states = self.reconcile(
+            {"Anträge"},
+            family_plan=self.family_plan({"Anträge"})
+        )
+        self.assertEqual(states, {"Anträge": "*+"})
+
+    def test_disappearing_derivative_does_not_reopen_representative(self):
+        self.write_entries({"Antrag": "+", "Anträge": "+"})
+        states = self.reconcile(
+            {"Antrag"},
+            family_plan=self.family_plan({"Antrag"})
+        )
+        self.assertEqual(states, {"Antrag": "+"})
+
+    def test_disappearing_representative_reopens_current_surviving_family(self):
+        self.write_entries({
+            "Antrag": "+",
+            "Anträge": "+",
+            "Anträgen": "+"
+        })
+        states = self.reconcile(
+            {"Anträge", "Anträgen"},
+            family_plan=self.family_plan({"Anträge", "Anträgen"})
+        )
+        self.assertEqual(states, {"Anträge": "?-", "Anträgen": "-"})
+
+    def test_case_family_propagates_without_absorbing_compounds(self):
+        self.write_entries({
+            "Airbnb": "+",
+            "AirBnB": "-",
+            "Werbungskosten": "+"
+        })
+        candidate_evidence = {
+            "Airbnb": evidence(noun=1, lemmas={"Airbnb": 1}),
+            "AirBnB": evidence(noun=1, lemmas={"AirBnB": 1}),
+            "Werbungskosten": evidence(
+                noun=1,
+                lemmas={"Werbungskosten": 1}
+            )
+        }
+        plan = plan_initial_noun_family_states(
+            candidate_evidence,
+            candidate_evidence
+        )
+        states = self.reconcile(candidate_evidence, family_plan=plan)
+        self.assertEqual(states["AirBnB"], "+")
+        self.assertEqual(states["Werbungskosten"], "+")
+
+    def test_candidate_remains_when_still_observed_elsewhere(self):
+        self.write_entries({"Antrag": "+"})
+        states = self.reconcile({"Antrag"})
+        self.assertEqual(states, {"Antrag": "+"})
+
+    def test_repeated_reconciliation_is_deterministic(self):
+        self.write_entries({"Antrag": "+", "Anträge": "-"})
+        plan = self.family_plan({"Antrag", "Anträge", "Anträgen"})
+        first = self.reconcile(
+            {"Antrag", "Anträge", "Anträgen"},
+            family_plan=plan
+        )
+        first_text = self.ledger.read_text(encoding="utf-8")
+        second = self.reconcile(
+            {"Antrag", "Anträge", "Anträgen"},
+            family_plan=plan
+        )
+        self.assertEqual(second, first)
+        self.assertEqual(self.ledger.read_text(encoding="utf-8"), first_text)
+
+    def test_locked_positive_independent_candidate_becomes_topic(self):
+        entries = {"verfahren": ("*+", "REVIEWED")}
+        with patch.object(
+            chronify,
+            "TOPICS_FILE",
+            str(Path(self.temporary_directory.name) / "topics.json")
+        ):
+            self.assertEqual(
+                chronify.update_topics(entries),
+                {"verfahren": ["verfahren"]}
+            )
+
+
 if __name__ == "__main__":
     unittest.main()

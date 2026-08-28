@@ -681,7 +681,8 @@ def write_topic_candidate_ledger(filepath, entries):
 def update_topic_candidate_ledger(
     accepted_words,
     rejected_words,
-    initial_candidate_states=None
+    initial_candidate_states=None,
+    family_plan=None
 ):
     entries = load_topic_candidate_ledger(
         TOPIC_CANDIDATES_FILE
@@ -696,6 +697,16 @@ def update_topic_candidate_ledger(
             entries[word] = (prefix, "TO REVIEW")
 
     accepted_words = set(accepted_words)
+    rejected_words = set(rejected_words) - accepted_words
+    current_words = accepted_words | rejected_words
+    absent_unlocked_words = {
+        word
+        for word, (prefix, _) in entries.items()
+        if word not in current_words and prefix not in {"*+", "*-"}
+    }
+
+    for word in absent_unlocked_words:
+        del entries[word]
 
     for word in sorted(accepted_words):
         if word not in entries:
@@ -712,7 +723,7 @@ def update_topic_candidate_ledger(
             entries[word] = (prefix, section)
             new_candidates_added = True
 
-    for word in sorted(set(rejected_words) - accepted_words):
+    for word in sorted(rejected_words):
         if word not in entries:
             if initial_creation:
                 entries[word] = ("-", "REVIEWED")
@@ -720,12 +731,68 @@ def update_topic_candidate_ledger(
                 entries[word] = ("?-", "TO REVIEW")
             new_candidates_added = True
 
+    if family_plan is not None:
+        reopened_representatives = _find_reopened_family_representatives(
+            family_plan,
+            absent_unlocked_words
+        )
+        for representative in reopened_representatives:
+            prefix, _ = entries[representative]
+            if prefix not in {"*+", "*-"}:
+                entries[representative] = ("?-", "TO REVIEW")
+
+        for family in family_plan["families"]:
+            representative = family["representative"]
+            representative_prefix = entries[representative][0]
+            derivative_prefix = (
+                "+" if representative_prefix in {"+", "*+"} else "-"
+            )
+            for word in family["members"]:
+                if word == representative:
+                    continue
+                prefix, _ = entries[word]
+                if prefix not in {"*+", "*-"}:
+                    entries[word] = (derivative_prefix, "REVIEWED")
+
     write_topic_candidate_ledger(
         TOPIC_CANDIDATES_FILE,
         entries
     )
 
     return entries, new_candidates_added
+
+
+def _find_reopened_family_representatives(
+    family_plan,
+    absent_unlocked_words
+):
+    """Find current families whose machine representative disappeared."""
+    if not absent_unlocked_words:
+        return set()
+
+    reopened = set()
+    families = family_plan["families"]
+    family_by_member = {
+        member: family
+        for family in families
+        for member in family["members"]
+    }
+
+    for word, evidence in family_plan["evidence"].items():
+        absent_representative = (
+            any(
+                lemma in absent_unlocked_words
+                for lemma in evidence["noun_lemmas"]
+            )
+        )
+        if not absent_representative:
+            continue
+        family = family_by_member.get(word)
+        reopened.add(
+            family["representative"] if family is not None else word
+        )
+
+    return reopened
 
 
 # ==========================================
@@ -1408,21 +1475,21 @@ def main():
     initial_creation = not load_topic_candidate_ledger(
         TOPIC_CANDIDATES_FILE
     )
-    family_sources = [] if initial_creation else None
+    family_sources = []
     eml_rows, pdf_rows, accepted_words, rejected_words = collect_emails(
         family_sources=family_sources
     )
 
+    family_evidence = analyze_contextual_evidence(
+        accepted_words,
+        family_sources
+    )
+    family_plan = plan_initial_noun_family_states(
+        accepted_words,
+        family_evidence
+    )
     initial_candidate_states = None
     if initial_creation:
-        family_evidence = analyze_contextual_evidence(
-            accepted_words,
-            family_sources
-        )
-        family_plan = plan_initial_noun_family_states(
-            accepted_words,
-            family_evidence
-        )
         initial_candidate_states = family_plan["states"]
 
     print_source_statistics(eml_rows, pdf_rows)
@@ -1435,7 +1502,8 @@ def main():
     ) = update_topic_candidate_ledger(
         accepted_words,
         rejected_words,
-        initial_candidate_states=initial_candidate_states
+        initial_candidate_states=initial_candidate_states,
+        family_plan=family_plan
     )
 
 
