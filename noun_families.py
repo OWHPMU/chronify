@@ -99,9 +99,33 @@ def analyze_contextual_evidence(candidates, sources, nlp=None):
     return evidence
 
 
-def plan_initial_noun_family_states(candidates, evidence):
-    """Plan initial ?+/-/*- states without changing a candidate ledger."""
+def find_searchable_candidates(candidates, sources):
+    """Return candidates whose spelling occurs in searchable source text."""
     candidates = set(candidates)
+    searchable_candidates = set()
+
+    for source in sources:
+        text = source["text"].casefold()
+        searchable_candidates.update(
+            candidate
+            for candidate in candidates - searchable_candidates
+            if candidate.casefold() in text
+        )
+
+    return searchable_candidates
+
+
+def plan_initial_noun_family_states(
+    candidates,
+    evidence,
+    locked_candidates=None,
+    corpus_present_candidates=None
+):
+    """Plan initial ?+/-/*- states without changing a candidate ledger."""
+    observed_candidates = set(candidates)
+    locked_candidates = set(locked_candidates or ())
+    corpus_present_candidates = set(corpus_present_candidates or ())
+    candidates = observed_candidates | locked_candidates
     fixed_negatives = {}
     ambiguous_case_candidates = {}
 
@@ -139,6 +163,27 @@ def plan_initial_noun_family_states(candidates, evidence):
         for lemma in candidate_evidence["noun_lemmas"]:
             lemma_groups[lemma].append(candidate)
 
+    absent_locked_candidates = (
+        locked_candidates - corpus_present_candidates
+    )
+    contextual_evidence_candidates = (
+        observed_candidates
+        | (locked_candidates & corpus_present_candidates)
+    )
+    supported_absent_locked_candidates = set()
+    for candidate in contextual_evidence_candidates:
+        candidate_evidence = evidence[candidate]
+        if (
+            candidate_evidence["noun"] == 0
+            or candidate_evidence["non_noun"] > 0
+        ):
+            continue
+        for lemma in candidate_evidence["noun_lemmas"]:
+            if lemma in absent_locked_candidates:
+                if lemma not in lemma_groups[lemma]:
+                    lemma_groups[lemma].append(lemma)
+                supported_absent_locked_candidates.add(lemma)
+
     lemma_edges = []
     for forms in lemma_groups.values():
         for form in forms[1:]:
@@ -147,7 +192,8 @@ def plan_initial_noun_family_states(candidates, evidence):
     families = _build_contextual_families(
         candidates - set(fixed_negatives),
         safe_case_edges + lemma_edges,
-        evidence
+        evidence,
+        supported_absent_locked_candidates
     )
     states = {candidate: "?+" for candidate in candidates}
     for family in families:
@@ -165,6 +211,9 @@ def plan_initial_noun_family_states(candidates, evidence):
         "families": families,
         "fixed_negatives": fixed_negatives,
         "ambiguous_case_candidates": ambiguous_case_candidates,
+        "supported_absent_locked_candidates": (
+            supported_absent_locked_candidates
+        ),
         "evidence": evidence
     }
 
@@ -261,7 +310,15 @@ def _case_candidate_decision(evidence):
     return "ambiguous", "insufficient reliable noun evidence"
 
 
-def _build_contextual_families(candidates, edges, evidence):
+def _build_contextual_families(
+    candidates,
+    edges,
+    evidence,
+    supported_absent_locked_candidates=None
+):
+    supported_absent_locked_candidates = set(
+        supported_absent_locked_candidates or ()
+    )
     parents = {candidate: candidate for candidate in candidates}
 
     def find(candidate):
@@ -292,7 +349,8 @@ def _build_contextual_families(candidates, edges, evidence):
         }
         representative = _select_contextual_representative(
             members,
-            evidence
+            evidence,
+            supported_absent_locked_candidates
         )
         families.append({
             "representative": representative,
@@ -305,11 +363,21 @@ def _build_contextual_families(candidates, edges, evidence):
     )
 
 
-def _select_contextual_representative(members, evidence):
+def _select_contextual_representative(
+    members,
+    evidence,
+    supported_absent_locked_candidates=None
+):
+    supported_absent_locked_candidates = set(
+        supported_absent_locked_candidates or ()
+    )
     exact_lemma_forms = [
         member
         for member in members
-        if member in evidence[member]["noun_lemmas"]
+        if (
+            member in supported_absent_locked_candidates
+            or member in evidence[member]["noun_lemmas"]
+        )
     ]
     if exact_lemma_forms:
         return min(exact_lemma_forms, key=_representative_key)

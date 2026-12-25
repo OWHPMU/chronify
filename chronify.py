@@ -10,6 +10,7 @@ from pypdf import PdfReader
 
 from noun_families import (
     analyze_contextual_evidence,
+    find_searchable_candidates,
     plan_initial_noun_family_states
 )
 
@@ -1484,21 +1485,33 @@ def main():
     # EML EINLESEN
     # ==========================================
 
-    initial_creation = not load_topic_candidate_ledger(
+    existing_candidate_entries = load_topic_candidate_ledger(
         TOPIC_CANDIDATES_FILE
     )
+    initial_creation = not existing_candidate_entries
+    locked_candidates = {
+        word
+        for word, (prefix, _) in existing_candidate_entries.items()
+        if prefix in {"*+", "*-"}
+    }
     family_sources = []
     eml_rows, pdf_rows, accepted_words, rejected_words = collect_emails(
         family_sources=family_sources
     )
 
     family_evidence = analyze_contextual_evidence(
-        accepted_words,
+        accepted_words | locked_candidates,
+        family_sources
+    )
+    corpus_present_locked_candidates = find_searchable_candidates(
+        locked_candidates,
         family_sources
     )
     family_plan = plan_initial_noun_family_states(
         accepted_words,
-        family_evidence
+        family_evidence,
+        locked_candidates=locked_candidates,
+        corpus_present_candidates=corpus_present_locked_candidates
     )
     initial_candidate_states = None
     if initial_creation:
