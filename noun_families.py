@@ -60,20 +60,32 @@ def analyze_candidate_forms(candidates, nlp=None):
     return analyses
 
 
-def analyze_contextual_evidence(candidates, sources, nlp=None):
+def analyze_contextual_evidence(
+    candidates,
+    sources,
+    nlp=None,
+    report_progress=False
+):
     """Aggregate family evidence from complete current-corpus source texts."""
     candidates = set(candidates)
     evidence = {
         candidate: _empty_evidence()
         for candidate in candidates
     }
+    source_count = len(sources) if report_progress else None
+    if report_progress:
+        print("Analysiere linguistische Zusammenhänge ...", flush=True)
+        if source_count == 0:
+            print("  0/0 – fertig.", flush=True)
     if not candidates:
+        if report_progress and source_count:
+            print(f"  {source_count}/{source_count} – fertig.", flush=True)
         return evidence
 
     if nlp is None:
         nlp = get_family_nlp()
 
-    for source in sources:
+    for current_source, source in enumerate(sources, start=1):
         text = source["text"]
         document = nlp(text)
         for sentence in document.sentences:
@@ -97,6 +109,15 @@ def analyze_contextual_evidence(candidates, sources, nlp=None):
                     sentence.text,
                     word
                 )
+
+        if report_progress:
+            if current_source == source_count:
+                print(
+                    f"  {current_source}/{source_count} – fertig.",
+                    flush=True
+                )
+            elif current_source % 10 == 0:
+                print(f"  {current_source}/{source_count}", flush=True)
 
     return evidence
 

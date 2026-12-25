@@ -901,6 +901,7 @@ def collect_emails(family_sources=None, persist_analysis_cache=True):
 
     accepted_words = set()
     rejected_words = []
+    print("Indiziere PDF-Dateien ...", flush=True)
     physical_pdf_index = build_physical_pdf_index()
     pdf_results = {}
     analysis_cache = load_analysis_cache(
@@ -911,7 +912,13 @@ def collect_emails(family_sources=None, persist_analysis_cache=True):
     source_files = {}
     family_pdf_source_ids = set()
 
-    for eml_file in Path(ROOT_DIR).rglob("*.eml"):
+    print("Lese E-Mails und Anhänge ...", flush=True)
+    eml_files = list(Path(ROOT_DIR).rglob("*.eml"))
+    eml_file_count = len(eml_files)
+    if not eml_files:
+        print("  0/0 – fertig.", flush=True)
+
+    for current_eml, eml_file in enumerate(eml_files, start=1):
         try:
             with open(eml_file, "rb") as f:
                 raw_eml = f.read()
@@ -1189,6 +1196,14 @@ def collect_emails(family_sources=None, persist_analysis_cache=True):
             print("=" * 80)
             print()
 
+        if current_eml == eml_file_count:
+            print(
+                f"  {current_eml}/{eml_file_count} – fertig.",
+                flush=True
+            )
+        elif current_eml % 10 == 0:
+            print(f"  {current_eml}/{eml_file_count}", flush=True)
+
     print_duplicate_source_warnings(source_files)
 
     analysis_cache = {
@@ -1422,8 +1437,6 @@ def print_run_header():
     print()
     print("=" * 80)
     print()
-    print("Lese E-Mails und Anhänge ...")
-    print()
 
 
 def print_source_statistics(eml_rows, pdf_rows):
@@ -1594,12 +1607,18 @@ def main():
 
     family_evidence = analyze_contextual_evidence(
         accepted_words | locked_candidates,
-        family_sources
+        family_sources,
+        report_progress=True
+    )
+    print(
+        "Prüfe Vorkommen gesperrter Topic-Kandidaten ...",
+        flush=True
     )
     corpus_present_locked_candidates = find_searchable_candidates(
         locked_candidates,
         family_sources
     )
+    print("Ermittle Wortfamilien ...", flush=True)
     family_plan = plan_initial_noun_family_states(
         accepted_words,
         family_evidence,
@@ -1612,7 +1631,7 @@ def main():
 
     print_source_statistics(eml_rows, pdf_rows)
     print()
-    print("Aktualisiere Topics ...")
+    print("Gleiche Topic-Kandidaten ab ...", flush=True)
 
     (
         candidate_entries,
@@ -1629,10 +1648,12 @@ def main():
     # SORT EML-CSV
     # ==========================================
 
+    print("Prüfe Vorkommen der Topic-Kandidaten ...", flush=True)
     corpus_present_candidates = find_searchable_candidates(
         candidate_entries,
         family_sources
     )
+    print("Erzeuge Topics ...", flush=True)
     topics_dict = update_topics(
         candidate_entries,
         family_plan,
@@ -1644,12 +1665,14 @@ def main():
     if review_required:
         print_initial_candidate_review()
 
+    print("Ordne Topics der Timeline zu ...", flush=True)
     detect_timeline_topics(eml_rows, topics_dict)
 
     # ==========================================
     # WRITE EML-CSV UND PDF-ATTACHMENTS-CSV
     # ==========================================
 
+    print("Schreibe Ausgabedateien ...", flush=True)
     write_timeline_csv(eml_rows)
 
     write_pdf_attachment_csv(pdf_rows)
