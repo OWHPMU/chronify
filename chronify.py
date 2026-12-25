@@ -61,6 +61,13 @@ REVIEWED_HEADER = "# ----- REVIEWED -----"
 PROVISIONAL_PREFIXES = {"?+", "?-"}
 SETTLED_PREFIXES = {"+", "-", "*+", "*-"}
 VALID_CANDIDATE_PREFIXES = PROVISIONAL_PREFIXES | SETTLED_PREFIXES
+RESERVED_TOPIC_PREFIXES = (
+    "- ",
+    "*- ",
+    "?+ ",
+    "?- ",
+    "[absent] ",
+)
 
 TEXT_PREVIEW_LENGTH = 250
 MIN_WORD_LENGTH = 5
@@ -591,14 +598,18 @@ def load_topic_candidate_ledger(filepath):
         return {}
 
     with open(filepath, "r", encoding="utf-8") as f:
-        lines = [line.strip() for line in f if line.strip()]
+        lines = [
+            (line_number, line.strip())
+            for line_number, line in enumerate(f, start=1)
+            if line.strip()
+        ]
 
     section_headers = {TO_REVIEW_HEADER, REVIEWED_HEADER}
 
     if not lines:
         return {}
 
-    if not any(line in section_headers for line in lines):
+    if not any(line in section_headers for _, line in lines):
         raise ValueError(
             f"Invalid topic candidate ledger: {filepath}"
         )
@@ -607,7 +618,7 @@ def load_topic_candidate_ledger(filepath):
     current_section = None
     seen_sections = set()
 
-    for line in lines:
+    for line_number, line in lines:
         if line == TO_REVIEW_HEADER:
             current_section = "TO REVIEW"
             seen_sections.add(current_section)
@@ -631,8 +642,16 @@ def load_topic_candidate_ledger(filepath):
 
         if not separator or prefix not in VALID_CANDIDATE_PREFIXES or not word:
             raise ValueError(
-                f"Invalid topic candidate entry: {line}"
+                f"Invalid topic candidate entry at line {line_number}: {line}"
             )
+
+        for reserved_prefix in RESERVED_TOPIC_PREFIXES:
+            if word.startswith(reserved_prefix):
+                raise ValueError(
+                    "Invalid topic candidate spelling at line "
+                    f"{line_number}: {word!r} begins with reserved Topic "
+                    f"prefix {reserved_prefix!r}"
+                )
 
         if word in entries:
             raise ValueError(
@@ -823,7 +842,7 @@ def detect_topics(text, topics_dict):
                 found.append(topic)
                 break
 
-    return "; ".join(sorted(found))
+    return "; ".join(sorted(found, key=topic_key_sort_key))
 
 
 def print_duplicate_source_warnings(source_files):
@@ -1201,22 +1220,97 @@ def collect_emails(family_sources=None, persist_analysis_cache=True):
     return eml_rows, pdf_rows, accepted_words, set(rejected_words)
 
 
-def update_topics(candidate_entries):
+def topic_key_sort_key(topic_key):
+    absent = topic_key.startswith("[absent] ")
+    key_without_absence = (
+        topic_key[len("[absent] "):]
+        if absent else topic_key
+    )
+    marker_groups = (
+        ("*- ", 2),
+        ("?+ ", 3),
+        ("?- ", 4),
+        ("- ", 1),
+    )
+    marker_group = 0
+    word = key_without_absence
+    for marker, group in marker_groups:
+        if key_without_absence.startswith(marker):
+            marker_group = group
+            word = key_without_absence[len(marker):]
+            break
+
+    group = marker_group + (5 if absent else 0)
+    return group, word.casefold(), word
+
+
+def build_topics(candidate_entries, family_plan, present_candidates):
+    """Derive Topics from final ledger, current families and corpus presence."""
+    present_candidates = set(present_candidates)
+    topics = {}
+    family_members = set()
+
+    def add_topic(topic_key, matching_words):
+        if topic_key in topics:
+            raise ValueError(
+                f"Duplicate formatted Topic key: {topic_key!r}"
+            )
+        topics[topic_key] = sorted(
+            matching_words,
+            key=lambda word: (word.casefold(), word)
+        )
+
+    for family in family_plan["families"]:
+        representative = family["representative"]
+        members = family["members"]
+        family_members.update(members)
+        matching_words = [
+            member
+            for member in members
+            if candidate_entries[member][0] in {"+", "*+"}
+        ]
+        if not matching_words:
+            continue
+
+        representative_prefix = candidate_entries[representative][0]
+        topic_key = (
+            representative
+            if representative_prefix in {"+", "*+"}
+            else f"{representative_prefix} {representative}"
+        )
+        if representative not in present_candidates:
+            topic_key = f"[absent] {topic_key}"
+        add_topic(topic_key, matching_words)
+
+    for word, (prefix, _) in candidate_entries.items():
+        if word in family_members or prefix not in {"+", "*+"}:
+            continue
+        topic_key = word
+        if word not in present_candidates:
+            topic_key = f"[absent] {topic_key}"
+        add_topic(topic_key, [word])
+
+    return dict(sorted(
+        topics.items(),
+        key=lambda item: topic_key_sort_key(item[0])
+    ))
+
+
+def update_topics(candidate_entries, family_plan, present_candidates):
     # ==========================================
     # topics.json
     # ==========================================
 
-    topics = {
-        word: [word]
-        for word, (prefix, section) in candidate_entries.items()
-        if section == "REVIEWED" and prefix in {"+", "*+"}
-    }
-    sorted_topics = dict(sorted(topics.items()))
+    topics = build_topics(
+        candidate_entries,
+        family_plan,
+        present_candidates
+    )
 
     with open(TOPICS_FILE, "w", encoding="utf-8") as f:
-        json.dump(sorted_topics, f, indent=4, ensure_ascii=False)
+        json.dump(topics, f, indent=4, ensure_ascii=False)
 
-    return sorted_topics
+    return topics
 
 
 def print_initial_candidate_review():
@@ -1535,7 +1629,15 @@ def main():
     # SORT EML-CSV
     # ==========================================
 
-    topics_dict = update_topics(candidate_entries)
+    corpus_present_candidates = find_searchable_candidates(
+        candidate_entries,
+        family_sources
+    )
+    topics_dict = update_topics(
+        candidate_entries,
+        family_plan,
+        corpus_present_candidates
+    )
 
     print_topic_state(candidate_entries, topics_dict)
 

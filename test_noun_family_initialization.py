@@ -595,7 +595,11 @@ class LedgerReconciliationTests(unittest.TestCase):
             str(Path(self.temporary_directory.name) / "topics.json")
         ):
             self.assertEqual(
-                chronify.update_topics(entries),
+                chronify.update_topics(
+                    entries,
+                    {"families": []},
+                    {"verfahren"}
+                ),
                 {"verfahren": ["verfahren"]}
             )
 
