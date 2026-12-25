@@ -61,7 +61,7 @@ class ContextualProgressTests(unittest.TestCase):
         self.assertEqual(
             output,
             "Analysiere linguistische Zusammenhänge ...\n"
-            "  0/0 – fertig.\n"
+            "  0/0 – fertig.\n\n"
         )
 
     def test_contextual_counter_boundaries(self):
@@ -75,7 +75,8 @@ class ContextualProgressTests(unittest.TestCase):
             with self.subTest(count=count):
                 _, output = self.capture(count, report_progress=True)
                 lines = output.splitlines()
-                self.assertEqual(lines[1:], expected_counters)
+                self.assertEqual(lines[1:-1], expected_counters)
+                self.assertEqual(lines[-1], "")
                 self.assertEqual(output.count("– fertig."), 1)
 
     def test_progress_does_not_change_contextual_result(self):
@@ -117,6 +118,12 @@ class EmailProgressTests(unittest.TestCase):
         self.assertEqual(result[:2], ([], []))
         self.assertIn("Lese E-Mails und Anhänge ...\n", output)
         self.assertIn("  0/0 – fertig.\n", output)
+        self.assertIn(
+            "Indiziere PDF-Dateien ...\n\n"
+            "Lese E-Mails und Anhänge ...\n",
+            output
+        )
+        self.assertTrue(output.endswith("  0/0 – fertig.\n\n"))
         self.assertEqual(output.count("– fertig."), 1)
 
     def test_email_counter_boundaries_and_handled_errors(self):

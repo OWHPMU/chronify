@@ -77,9 +77,11 @@ def analyze_contextual_evidence(
         print("Analysiere linguistische Zusammenhänge ...", flush=True)
         if source_count == 0:
             print("  0/0 – fertig.", flush=True)
+            print()
     if not candidates:
         if report_progress and source_count:
             print(f"  {source_count}/{source_count} – fertig.", flush=True)
+            print()
         return evidence
 
     if nlp is None:
@@ -116,6 +118,7 @@ def analyze_contextual_evidence(
                     f"  {current_source}/{source_count} – fertig.",
                     flush=True
                 )
+                print()
             elif current_source % 10 == 0:
                 print(f"  {current_source}/{source_count}", flush=True)
 

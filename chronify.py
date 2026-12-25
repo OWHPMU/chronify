@@ -903,6 +903,7 @@ def collect_emails(family_sources=None, persist_analysis_cache=True):
     rejected_words = []
     print("Indiziere PDF-Dateien ...", flush=True)
     physical_pdf_index = build_physical_pdf_index()
+    print()
     pdf_results = {}
     analysis_cache = load_analysis_cache(
         ANALYSIS_CACHE_FILE
@@ -1205,6 +1206,7 @@ def collect_emails(family_sources=None, persist_analysis_cache=True):
             print(f"  {current_eml}/{eml_file_count}", flush=True)
 
     print_duplicate_source_warnings(source_files)
+    print()
 
     analysis_cache = {
         source_id: analysis_cache[source_id]
@@ -1614,6 +1616,7 @@ def main():
         "Prüfe Vorkommen gesperrter Topic-Kandidaten ...",
         flush=True
     )
+    print()
     corpus_present_locked_candidates = find_searchable_candidates(
         locked_candidates,
         family_sources
@@ -1632,6 +1635,7 @@ def main():
     print_source_statistics(eml_rows, pdf_rows)
     print()
     print("Gleiche Topic-Kandidaten ab ...", flush=True)
+    print()
 
     (
         candidate_entries,
@@ -1649,6 +1653,7 @@ def main():
     # ==========================================
 
     print("Prüfe Vorkommen der Topic-Kandidaten ...", flush=True)
+    print()
     corpus_present_candidates = find_searchable_candidates(
         candidate_entries,
         family_sources
@@ -1664,8 +1669,11 @@ def main():
 
     if review_required:
         print_initial_candidate_review()
+    else:
+        print()
 
     print("Ordne Topics der Timeline zu ...", flush=True)
+    print()
     detect_timeline_topics(eml_rows, topics_dict)
 
     # ==========================================
