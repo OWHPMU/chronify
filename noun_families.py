@@ -5,6 +5,8 @@ from collections import Counter, defaultdict
 
 import stanza
 
+from text_matching import contains_literal_word
+
 
 NOUN_POS = {"NOUN", "PROPN"}
 NON_NOUN_POS = {"ADJ", "ADV", "AUX", "INTJ", "PART", "VERB"}
@@ -105,11 +107,11 @@ def find_searchable_candidates(candidates, sources):
     searchable_candidates = set()
 
     for source in sources:
-        text = source["text"].casefold()
+        text = source["text"]
         searchable_candidates.update(
             candidate
             for candidate in candidates - searchable_candidates
-            if candidate.casefold() in text
+            if contains_literal_word(text, candidate)
         )
 
     return searchable_candidates

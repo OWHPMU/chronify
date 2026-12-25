@@ -13,6 +13,7 @@ from noun_families import (
     find_searchable_candidates,
     plan_initial_noun_family_states
 )
+from text_matching import contains_literal_word
 
 from pathlib import Path
 from email import policy
@@ -816,11 +817,9 @@ def _find_reopened_family_representatives(
 def detect_topics(text, topics_dict):
     found = []
 
-    text_lower = text.lower()
-
     for topic, keywords in topics_dict.items():
         for keyword in keywords:
-            if keyword.lower() in text_lower:
+            if contains_literal_word(text, keyword):
                 found.append(topic)
                 break
 
